@@ -21,7 +21,8 @@ written in Rust with a native Slint interface, with no browser engine inside.
 - **Admin rights only for the PC-wide PATH:** one Windows prompt per change, in a short helper that
   does that one job and exits. Your own PATH needs none, and VibePath itself never runs elevated.
 - **Keeps** its settings in `%APPDATA%\com.tedkj.vibepath` and the PATH journal with the `.reg`
-  copies in `%LOCALAPPDATA%\com.tedkj.vibepath`; undo records sit in the registry.
+  copies in `%LOCALAPPDATA%\com.tedkj.vibepath`. For the PC-wide PATH only, the helper also keeps its own
+  undo records in `HKLM\SOFTWARE\VibePath`, where only administrators can write.
 - **Portable:** with a file named `portable` beside `VibePath.exe`, or on a USB stick or SD card,
   it keeps everything in `VibePath-data` beside the exe instead.
 
