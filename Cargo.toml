@@ -17,6 +17,13 @@ doctest = false
 name = "vibepath"
 path = "src/main.rs"
 
+# VibePath-cli.exe, the command line for scripts and AI agents: a console program beside the
+# window's exe that only reads PATH and resolves names, and never runs what it finds
+# (src/companion.rs). tests/pe.rs checks it is the one other bin.
+[[bin]]
+name = "vibepath-cli"
+path = "src/bin/vibepath-cli.rs"
+
 [features]
 # Startup hooks for measurements and live checks (VIBEPATH_DEV_*). Never in a shipped build.
 dev-hooks = []
@@ -73,6 +80,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    # The command line's shared files (src/cli_core.rs, cli_guard.rs): Windows' table of this
+    # logon session's connections (NetUseEnum, local, no packet), and files made and renamed
+    # inside a folder held open (NtCreateFile, NtSetInformationFile).
+    "Win32_NetworkManagement_NetManagement",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
 ] }
 
 [build-dependencies]

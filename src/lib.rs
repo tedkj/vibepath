@@ -8,7 +8,11 @@ pub mod alias;
 pub mod authenticode;
 pub mod broadcast;
 pub mod cli;
+pub mod cli_core;
+pub mod cli_guard;
+pub mod cli_mask;
 pub mod check;
+pub mod companion;
 pub mod controller;
 #[cfg(feature = "dev-hooks")]
 pub mod dev;

@@ -31,11 +31,128 @@ written in Rust with a native Slint interface, with no browser engine inside.
 Only network shares that are on your PATH, to see that they exist, and getvibeware.com when you
 press About's "Check this install". No accounts, no ads, no telemetry.
 
+## From a script or an AI agent
+
+`VibePath-cli.exe`, installed beside `VibePath.exe` (by default in
+`%LOCALAPPDATA%\Programs\VibePath`), is VibePath for scripts and AI agents: a console program that
+answers with one JSON document on stdout (exit code 0 done, 1 not done, 2 wrong command line), so
+`$x = & VibePath-cli.exe which python` in PowerShell waits for it and captures the answer.
+`VibePath-cli.exe help` describes every command, option, field and error code, so an agent that
+has never seen VibePath can use it from that alone. Every answer says whether the command line ran
+`elevated` (it never elevates itself). `--out <file.json>` also writes the document to a file, on
+every outcome but a wrong command line; it is refused before any work when its name does not end
+in `.json`, when its folder does not exist, when it would land in VibePath's own folders (or,
+elevated, in Windows, Program Files or a Startup folder), or when a file is already there (unless
+`--overwrite`). A refusal carries a word in `error.state` (`exists`, `own_folder`, ...), never
+advice.
+
+| Command | What it does |
+|---|---|
+| `which <command> [--context new\|self\|<pid>] [--started <time>] [--shell cmd\|pwsh\|powershell\|program\|run] [--details] [--private]` | What the name would run in each shell, and why: every match in each shell's order, the winner, what shadows the rest; from a new window's PATH, this command line's own (its caller's shell), or a running program's |
+| `path [--limit N] [--private]` | Machine PATH and User PATH as stored, each entry as stored and expanded with what it is (there, missing, duplicate, the same folder as an earlier one, relative, on another machine...) and what is wrong with it, PATHEXT, and the PATH a program started now gets |
+| `stale [--limit N] [--private]` | Which of your running programs started with an older PATH, and which programs to restart |
+| `history [--limit N] [--values] [--private]` | The PATH changes made in VibePath's window, newest first, read only from its journal |
+| `broadcast` | Tells running programs the environment changed (`WM_SETTINGCHANGE`), at most once in 30 seconds |
+| `help`, `version` | Every command, option, default, example and result field; the app, its version, the contract version (2) and `elevated` |
+
+It never runs the command it is asked about, nor any match, nor any other program: what would run
+is worked out from PATH, PATHEXT, App Paths, the shells' own commands and App Execution Aliases,
+by looking at the registry and this PC's disks. It never changes PATH (Preview, Apply and Undo are
+in the window for now) or any setting, and never changes the window's journal.
+
+It contacts no other machine itself. A PATH entry, current folder or App Paths target on a share,
+on a mapped network drive (or any drive that is not one of this PC's own disks), behind a symbolic
+link or a junction that leads to any of those, written as a device path, or with a folder name
+ending in a dot or a space is listed but never looked in: its state says why (`off_machine`,
+`link`, `device`, `not_a_path`), and `which` then says it judged only part of the way
+(`judged: partial`). Every path it does look at is opened exactly as it was checked. A typed path
+on a share is refused unless a drive letter is mapped to its server. `which --details` checks
+signatures with revocation lists and certificates from Windows' cache only, but Windows' own
+automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com.
+
+A running program is read only when it runs as you at the same or a lower integrity level (another
+account's answers `other_user`, one that cannot be opened `not_readable`, and nothing else is said
+about either), and of
+its environment only `PATH`, `PATHEXT` and whether `NoDefaultCurrentDirectoryInExePath` is set
+reach the answer, never another variable (tokens and passwords live there). A process is its id
+plus its start time: `stale` gives both, and `which --context <pid> --started <time>` answers
+`changed` when the id belongs to another process by now. Your User PATH, your own profile folder and
+the command line's own environment are shown exactly; other accounts' profile folder names (in
+Machine PATH, other programs' paths, the journal) only with `--private`, and `withheld` says so.
+
+A real run, trimmed where it says `...` (the profile folder's name shown as `me`):
+
+```text
+> VibePath-cli.exe which python --shell cmd
+{
+  "app": "vibepath",
+  "version": "0.1.0-preview",
+  "contract": 2,
+  "elevated": false,
+  "command": "which",
+  "ok": true,
+  "result": {
+    "summary": "python: cmd runs a program from Machine PATH entry 2 (1 of 2).",
+    "command": "python",
+    "kind": "name",
+    "context": {
+      "kind": "new",
+      "cwd": "C:\\Users\\me",
+      "state": "read",
+      "stale": null
+    },
+    "pathext": [ ".COM", ".EXE", ".BAT", ".CMD", ... ],
+    "shells": [
+      {
+        "shell": "cmd",
+        "winner": 1,
+        "judged": "complete",
+        "not_looked_in": 0,
+        "matches": [
+          {
+            "number": 1,
+            "found": "file",
+            "path": "C:\\Python314\\python.exe",
+            "source": "path_entry",
+            "entry": { "hive": "machine", "index": 2, "position": 2 },
+            "extension_added": ".EXE",
+            "kind": "program",
+            "shadowed_by": null,
+            "why": null
+          },
+          {
+            "number": 2,
+            "found": "file",
+            "path": "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+            "source": "path_entry",
+            "entry": { "hive": "user", "index": 3, "position": 23 },
+            "extension_added": ".EXE",
+            "kind": "app_alias",
+            "alias": { "kind": "python_stub", "package": "Microsoft.DesktopAppInstaller", ... },
+            "shadowed_by": 1,
+            "why": "earlier_path_entry"
+          }
+        ],
+        "matches_total": 2,
+        "more": false,
+        "notes": [ "doskey_not_read" ]
+      }
+    ],
+    "suggested_fix": null,
+    "withheld": [ "other_profile_names" ]
+  }
+}
+```
+
+It never opens a window, a dialog or a UAC prompt, never asks for administrator rights and never
+changes the window's settings; `broadcast` keeps only its own cool-down stamp in VibePath's data
+folder. `VibePath.exe` itself still takes no options of the command line's.
+
 ## Download
 
 Get the installer from [Releases](https://github.com/tedkj/vibepath/releases), or from
 [getvibeware.com](https://getvibeware.com). It installs for your user only, without admin rights.
-The installer, `VibePath.exe` and its uninstaller are code signed by "Open Source Developer Ted
+The installer, `VibePath.exe`, `VibePath-cli.exe` and the uninstaller are code signed by "Open Source Developer Ted
 Kenneth Johansen" (the certificate's name; right-click, Properties › Digital Signatures). Compare
 the installer's SHA-256 with the one on the release page:
 
@@ -50,7 +167,7 @@ they are, so a reinstall finds them.
 
 | Folder | What it is |
 |--------|-----------|
-| `src/` | The app: command resolution per shell, the PATH checks, the editor and journal, the elevated helper. |
+| `src/` | The app: command resolution per shell, the PATH checks, the editor and journal, the elevated helper; the command line for scripts and agents (`companion.rs`, `bin/`). |
 | `ui/` | The Slint interface (the VibeWare design system in `ui/vibeware/`). |
 | `assets/` | The icon, the manifest and the PowerShell command tables (`tools/ps-builtins.ps1` writes them). |
 | `installer/` | The NSIS installer and its build script. |
@@ -64,11 +181,12 @@ You need a current stable Rust toolchain on Windows (the MSVC target).
 cargo build --release --locked
 ```
 
-The app is then at `target\release\vibepath.exe`.
+The app is then at `target\release\vibepath.exe`, its command line at
+`target\release\vibepath-cli.exe`.
 
 ### Building the installer
 
-`installer\build.ps1` builds the app and its installer,
+`installer\build.ps1` builds the app, its command line and their installer,
 `target\release\bundle\VibePath_<version>_x64-setup.exe`. It needs the official NSIS 3.13:
 download `nsis-3.13.zip` from SourceForge (SHA-256
 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`) and unpack it to
