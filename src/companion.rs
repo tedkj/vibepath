@@ -17,7 +17,8 @@
 //! - Run what it resolves (F15): resolution is computed from the registry and the file system;
 //!   this file and its exe start no program at all (tests/pe.rs pins the imports).
 //! - Contact another machine (F13): every folder is placed before anything is looked up in it
-//!   (`place_with`): a share, a drive letter whose device is not one of this PC's disks (a mapped
+//!   (`Judge`, then `place`: the family's one walk, `cli_guard::walk`, junctions judged by their
+//!   targets): a share, a drive letter whose device is not one of this PC's disks (a mapped
 //!   network drive, Windows' own table read locally, `QueryDosDeviceW`), a device path, or a folder
 //!   reached through a symbolic link is never looked in, and the answer says so (`off_machine`,
 //!   `link`, `device`; `which` then says it judged only part of the way). A typed path goes through
@@ -133,7 +134,7 @@ const NOTE_VALUES: &[&str] = &[
     "pathext_not_set",
     "other",
 ];
-const NOT_READ_VALUES: &[&str] = &["off_machine", "no_drive", "link", "device", "relative", "not_a_path", "stream", "unknown_folder", "missing", "not_a_file", "too_big", "unreadable"];
+const NOT_READ_VALUES: &[&str] = &["off_machine", "no_drive", "link", "device", "relative", "not_a_path", "stream", "unknown_folder", "placeholder", "missing", "not_a_file", "too_big", "unreadable"];
 const SIGNATURE_VALUES: &[&str] = &["signed", "not_signed", "not_signable", "invalid", "untrusted", "unknown"];
 const VALUE_STATE_VALUES: &[&str] = &["value", "missing", "unreadable"];
 const ENTRY_STATE_VALUES: &[&str] = &["exists", "missing", "no_drive", "not_a_folder", "relative", "unexpanded", "off_machine", "link", "device", "not_a_path", "stream", "unknown_folder", "unknown", "empty"];
@@ -212,11 +213,11 @@ const WHICH: Cmd = Cmd {
         ),
         Opt::value("--started", Type::Text("start time"), Def::None, "With --context <pid>: the process's start as stale gave it (RFC 3339 with milliseconds; Z for UTC is taken too). When the PID belongs to another process by now, the answer is error changed."),
         Opt::value("--shell", Type::Words(SHELL_WORDS), Def::None, "Only this way of starting it: cmd, pwsh (PowerShell 7), powershell (Windows PowerShell 5.1), program (what another program gets when it starts the name through Windows' own process start) or run (the Run box). Left out: all five."),
-        Opt::flag("--details", "Also each file match's architecture, version strings, size, time, signature, a Scoop shim's target and the program a script is opened with. Read only from files on this PC's own disks, never through a link. The signature is Windows' own check: revocation lists and missing certificates come from Windows' cache only; Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com."),
+        Opt::flag("--details", "Also each file match's architecture, version strings, size, time, signature, a Scoop shim's target and the program a script is opened with. Read only from files on this PC's own disks, never through a link, never an online-only file of a cloud folder (placeholder: reading it would download it). The signature is Windows' own check: revocation lists and missing certificates come from Windows' cache only; Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com."),
         core::private(PRIVATE),
     ],
     examples: &["which python", "which git --shell cmd --details", "which node --context self", "which python --context 4120 --started 2026-11-24T13:40:00.123+01:00", "which .\\build.cmd --context self --out which.json"],
-    result: "summary (kinds, counts and PATH positions; the command as typed cut to 60 characters, never a path), command (as typed), kind (name | path), context { kind (new | self | process), pid, started, name (the process's exe name), cwd (the current folder the search starts from; null when unknown), state (of context_state_values: read; anything else: not read, so shells is empty), stale (self only: { missing, extra } counts when this environment's PATH is older than the registry's, else null) }, pathext [ the extensions used (the first 50) ], pathext_total, shells [ { shell (of shell_values), winner (the number of the match that runs; null: none found), judged (complete | partial: a folder before the winner, or any folder when nothing won, was not looked in), not_looked_in (how many folders), matches [ { number (1 runs; 0 for a folder not looked in), found (of found_values), path (the file; an App Paths entry's target; a folder not looked in), lossy, source (of source_values), entry ({ hive (machine | user | null: not in the registry now), index (in its hive), position (in this PATH) } for source path_entry, else null), entry_typed (the entry as stored, when it differs from its expansion), extension_added, kind (of kind_values), alias { kind (of alias_values), package, target }, ps_kind (of ps_kind_values) with name and target (a PowerShell command and its module or the command an alias stands for), missing (app_path: the file is not there; the Run box goes past it), judged (app_path: false when its target is off this PC and was not looked at), extra_path and extra_path_total (app_path, with --details: the entries the Run box adds to its PATH, the first 50), shadowed_by (1, or null for the winner and rows that are no match), why (of why_values), reason and detail (not_checked: of reason_values, and Windows' words), details (files, with --details: { read, not_read (of not_read_values), detail and code (Windows' words and error code when the file could not be read), arch, file_version, product, company, size, modified, signature (of signature_values), signer, catalog, revocation_checked (false: Windows' cache had no revocation answer), shim, runs_through }) } ], matches_total, more, notes [ of note_values ] } ], suggested_fix (when the Microsoft Store's Python stub wins in cmd over a real Python found later through User PATH: { move (the real Python's User PATH entry as stored), before (the stub's entry) }: the change VibePath's window's Prepare the fix makes; else null), withheld.",
+    result: "summary (kinds, counts and PATH positions; the command as typed cut to 60 characters, never a path), command (as typed), kind (name | path), context { kind (new | self | process), pid, started, name (the process's exe name), cwd (the current folder the search starts from; null when unknown), state (of context_state_values: read; anything else: not read, so shells is empty), stale (self only: { missing, extra } counts when this environment's PATH is older than the registry's, else null) }, pathext [ the extensions used (the first 50) ], pathext_total, shells [ { shell (of shell_values), winner (the number of the match that runs; null: none found), judged (complete | partial: a folder before the winner, or any folder when nothing won, was not looked in), not_looked_in (how many folders), matches [ { number (1 runs; 0 for a folder not looked in), found (of found_values), path (the file; an App Paths entry's target; a folder not looked in), lossy, source (of source_values), entry ({ hive (machine | user | null: not in the registry now), index (in its hive), position (in this PATH) } for source path_entry, else null), entry_typed (the entry as stored, when it differs from its expansion), extension_added, kind (of kind_values), alias { kind (of alias_values), package, target }, ps_kind (of ps_kind_values) with name and target (a PowerShell command and its module or the command an alias stands for), missing (app_path: the file is not there; the Run box goes past it), judged (app_path: false when its target is off this PC and was not looked at), extra_path and extra_path_total (app_path, with --details: the entries the Run box adds to its PATH, the first 50), shadowed_by (1, or null for the winner and rows that are no match), why (of why_values), reason and detail (not_checked: of reason_values, and Windows' words), details (files, with --details: { read, not_read (of not_read_values), detail and code (Windows' words and error code when the file could not be read), arch, file_version, product, company, size, modified, signature (of signature_values), signer, catalog, revocation_checked (false: Windows' cache had no revocation answer), shim, runs_through, changed (true: the file was written, renamed, replaced or deleted while its signature was checked; signature is then unknown) }) } ], matches_total, more, notes [ of note_values ] } ], suggested_fix (when the Microsoft Store's Python stub wins in cmd over a real Python found later through User PATH: { move (the real Python's User PATH entry as stored), before (the stub's entry) }: the change VibePath's window's Prepare the fix makes; else null), withheld.",
     notes: &[
         "A folder that is on another machine (a share, a mapped network drive, or any drive that is not one of this PC's own disks), behind a symbolic link or a junction leading to any of those, a device path, or with a part whose name ends in a dot or a space is never looked in: it is listed as found not_checked with its reason, and judged says partial when it comes before the winner (or when nothing won): a half answer, not a refusal.",
         "The calling program's own folder comes first for a program starting a name: with --context <pid> it is that process's exe's folder; otherwise it depends on the program and is not looked in.",
@@ -314,31 +315,15 @@ pub static APP: core::App = core::App {
 
 // ---------- where a path is (F13: nothing off this PC is looked at) ----------
 
-/// The DOS device a drive letter stands for (`dos_device`; the tests' made-up table).
-pub type DeviceFn = Arc<dyn Fn(u16) -> Option<W> + Send + Sync>;
-/// What is at a verbatim path, looked at as itself (`step`; the tests' made-up file system).
-pub type StepFn = Arc<dyn Fn(&[u16]) -> Seen + Send + Sync>;
+/// The walk's verdict on one checked path (`place`, the guard's walk; the tests' made-up file
+/// system): Ok, or the word why it is not looked at.
+pub type PlaceFn = Arc<dyn Fn(&Checked) -> Result<(), Refused> + Send + Sync>;
 /// What a verbatim candidate path is (`probe_file`; the tests' fake file system).
 pub type FileFn = Arc<dyn Fn(&[u16]) -> Result<crate::resolve::Probe, String> + Send + Sync>;
 /// Whether another process may be read (`may_read`; the tests' fake).
 pub type MayRead = Arc<dyn Fn(u32) -> Result<(), &'static str> + Send + Sync>;
 /// A file match's details (`file_details`; the tests' fake): the match, and what is read for it.
 pub type DetailsFn = dyn Fn(&[u16], &[u16]) -> FileFacts;
-
-/// One step of a walk: what is at a path, opened as itself (a link is never followed).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Seen {
-    /// Not there (nothing past it can be reached).
-    Missing,
-    /// A folder or file that is no link.
-    Plain,
-    /// A symbolic link, or any other name for elsewhere that is no junction.
-    Link,
-    /// A junction or mounted volume: its substitute name (`\??\C:\target`, `\??\Volume{...}\`).
-    Mount(W),
-    /// It could not be opened or told (Windows' error code): a refusal, never "fine".
-    Error(Option<u32>),
-}
 
 /// The family's places, with no server known: every share is off this PC for the companion's
 /// route (a typed path's share on a mapped server passes the caller's path rule, but is not
@@ -363,40 +348,27 @@ fn refusal_word(r: guard::Refusal) -> &'static str {
     }
 }
 
-/// Whether a device (a DOS device's target, `QueryDosDeviceW`) is one of this PC's own disks:
-/// a hard disk volume (fixed or removable), a CD drive or a floppy. Anything else (the network
-/// redirectors, WebDAV, a remote desktop's drives, a driver's own device) is not.
-pub fn local_device(target: &[u16]) -> bool {
-    [r"\Device\Harddisk", r"\Device\CdRom", r"\Device\Floppy"].iter().any(|p| wide::starts_with_ic(target, &w(p)))
-}
-
 /// The one judge of a path on the companion's route: every folder the resolver would search, every
 /// candidate, every PATH entry `path` looks at, every App Paths target, alias and file `--details`
 /// reads. A path is first the family's path rule's (`cli_guard::check_path`, with no server known
 /// and no current folder: a share, a device in any spelling of `\\?\`, `\\.\`, `\??\`, a relative
 /// text are refused there with the guard's word); then a part ending in a dot or a space is
 /// refused (Windows' ordinary opens drop them, so the name would mean another one); then the
-/// drive: Windows' own table read locally (no drive, a subst drive judged by where it leads, a
-/// device that is no local disk refused); then a walk of the VERBATIM form, part by part, each
-/// opened as itself: a link refused, a junction judged by its target plus the rest by this same
-/// rule, any error but "not there" a refusal. Ok: the `Checked` whose `as_path()` is exactly what
-/// every probe then opens. Each answer is kept for the run.
+/// place (`place`: the guard's walk of that very `Checked`, from its drive down). Ok: the
+/// `Checked` whose `as_path()` is exactly what every probe then opens. Each answer is kept for
+/// the run.
 #[derive(Clone)]
 pub struct Judge {
-    device: DeviceFn,
-    step: StepFn,
+    place: PlaceFn,
     seen: Arc<Mutex<HashMap<W, Result<Checked, Refused>>>>,
 }
 
 /// A refusal: the word, and Windows' error code when a part could not be opened.
 pub type Refused = (&'static str, Option<u32>);
 
-/// How deep subst drives and junctions are followed before the path is refused.
-const JUDGE_DEPTH: u8 = 8;
-
 impl Judge {
-    pub fn new(device: DeviceFn, step: StepFn) -> Judge {
-        Judge { device, step, seen: Arc::new(Mutex::new(HashMap::new())) }
+    pub fn new(place: PlaceFn) -> Judge {
+        Judge { place, seen: Arc::new(Mutex::new(HashMap::new())) }
     }
 
     /// The path as the companion may look at it, or the word why not.
@@ -409,15 +381,12 @@ impl Judge {
         if let Some(r) = self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(p) {
             return r.clone();
         }
-        let r = self.check_at(p, 0);
+        let r = self.check_now(p);
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(p.to_vec(), r.clone());
         r
     }
 
-    fn check_at(&self, p: &[u16], depth: u8) -> Result<Checked, Refused> {
-        if depth > JUDGE_DEPTH {
-            return Err(("link", None));
-        }
+    fn check_now(&self, p: &[u16]) -> Result<Checked, Refused> {
         let c = guard::check_path(&wide::path(p), Path::new(""), &NoServers).map_err(|r| (refusal_word(r), None))?;
         let v = wide::of_os(c.as_path().as_os_str());
         // The guard's verbatim drive form, exactly `\\?\X:\...`; anything else is no path here.
@@ -427,52 +396,34 @@ impl Judge {
         if v[7..].split(|&u| u == wide::BACKSLASH).any(|part| matches!(part.last(), Some(&wide::DOT) | Some(&wide::SPACE))) {
             return Err(("not_a_path", None));
         }
-        let rest = &v[6..];
-        match (self.device)(v[4] & !0x20) {
-            None => Err(("no_drive", None)),
-            Some(target) if wide::starts_with_ic(&target, &w(r"\??\")) => {
-                // A subst drive: what it stands for, then the rest, by this same rule.
-                let mut to = target[4..].to_vec();
-                if wide::starts_with_ic(&to, &w(r"UNC\")) {
-                    return Err(("off_machine", None));
-                }
-                while to.last() == Some(&wide::BACKSLASH) {
-                    to.pop();
-                }
-                to.extend_from_slice(rest);
-                self.check_at(&to, depth + 1).map(|_| c)
-            }
-            Some(target) if local_device(&target) => self.walk(&v, depth).map(|_| c),
-            Some(_) => Err(("off_machine", None)),
-        }
+        (self.place)(&c).map(|_| c)
     }
+}
 
-    /// Each part of the verbatim path `v` from the root down, opened as itself.
-    fn walk(&self, v: &[u16], depth: u8) -> Result<(), Refused> {
-        let mut ends: Vec<usize> = v.iter().enumerate().skip(7).filter(|(_, c)| **c == wide::BACKSLASH).map(|(i, _)| i).collect();
-        if v.len() > 7 {
-            ends.push(v.len());
-        }
-        for end in ends {
-            match (self.step)(&v[..end]) {
-                Seen::Missing => return Ok(()),
-                Seen::Plain => {}
-                Seen::Link => return Err(("link", None)),
-                Seen::Error(code) => return Err(("unknown_folder", code)),
-                Seen::Mount(target) => {
-                    // A junction: its target (as a Win32 path) plus the rest, judged whole.
-                    let Some(t) = target.strip_prefix(&w(r"\??\")[..]) else { return Err(("link", None)) };
-                    let mut whole = w(r"\\?\");
-                    whole.extend_from_slice(t);
-                    while whole.last() == Some(&wide::BACKSLASH) {
-                        whole.pop();
-                    }
-                    whole.extend_from_slice(&v[end..]);
-                    return self.check_at(&whole, depth + 1).map(|_| ());
-                }
-            }
-        }
-        Ok(())
+/// Where a checked path is, by the family's one walk (`cli_guard::walk`): from its drive down, on
+/// this PC's own disks only (Windows' own table, read locally: a subst drive judged by where it
+/// leads, a network or unknown device refused), each part looked at relative to the folder above
+/// it with read-attributes alone and never followed: a symbolic link refused, a junction judged by
+/// its target and the rest by this same rule (a local drive letter, or a volume of a local disk
+/// by its GUID: a volume mounted in a folder), up to 8 deep; a cloud placeholder folder passed (a
+/// placeholder file at the end refused: reading it would make the sync client fetch it); a folder
+/// this account may not even look at passed in one open that stops at any reparse point. Not
+/// there (or a file where a folder would be): Ok, since nothing past it can be reached; the drive
+/// letter itself not there: `no_drive`. Any other error is a refusal with Windows' code. Nothing
+/// is held once it returns.
+pub fn place(c: &Checked) -> Result<(), Refused> {
+    use guard::WalkRefusal as R;
+    match guard::walk(c, guard::WalkRules { junctions: true, placeholder_folders: true }) {
+        Ok(_) => Ok(()),
+        Err(R::Missing { at: 0 }) if wide::of_os(c.as_path().as_os_str()).get(4).is_some_and(|&l| dos_device(l & !0x20).is_none()) => Err(("no_drive", None)),
+        Err(R::Missing { .. } | R::NotAFolder) => Ok(()),
+        Err(R::Network) => Err(("off_machine", None)),
+        Err(R::Device) => Err(("device", None)),
+        Err(R::OddName) => Err(("not_a_path", None)),
+        Err(R::Link | R::TooDeep) => Err(("link", None)),
+        Err(R::Placeholder) => Err(("placeholder", None)),
+        Err(R::Os(code)) => Err(("unknown_folder", Some(code))),
+        Err(R::Changed) => Err(("unknown_folder", None)),
     }
 }
 
@@ -489,62 +440,6 @@ pub fn dos_device(letter: u16) -> Option<W> {
     }
     let end = buf[..n.min(buf.len())].iter().position(|&c| c == 0).unwrap_or(n.min(buf.len()));
     Some(buf[..end].to_vec())
-}
-
-/// What is at the verbatim path `p`, opened as itself (`FILE_FLAG_OPEN_REPARSE_POINT`,
-/// attributes only, never its target): a junction's substitute name read from the same handle.
-pub fn step(p: &[u16]) -> Seen {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetFileInformationByHandleEx, OPEN_EXISTING};
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
-    const MOUNT_POINT: u32 = 0xA000_0003;
-    const SURROGATE: u32 = 0x2000_0000;
-    let z = wide::z(p);
-    // SAFETY: a NUL-terminated path; attributes only, the part itself; closed below.
-    let h = unsafe { CreateFileW(z.as_ptr(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE {
-        // SAFETY: a plain query of this thread's last error.
-        let code = unsafe { GetLastError() };
-        return if crate::fsprobe::not_there(code) { Seen::Missing } else { Seen::Error(Some(code)) };
-    }
-    let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
-    // SAFETY: the open handle and a struct of the size given.
-    let ok = unsafe { GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0;
-    let answer = if !ok {
-        // SAFETY: a plain query of this thread's last error.
-        Seen::Error(Some(unsafe { GetLastError() }))
-    } else if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-        Seen::Plain
-    } else if info.ReparseTag == MOUNT_POINT {
-        let mut buf = vec![0u8; 16 * 1024];
-        let mut got = 0u32;
-        // SAFETY: the open handle, a 16 KiB out buffer and its length.
-        let read = unsafe { DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, std::ptr::null(), 0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got, std::ptr::null_mut()) } != 0;
-        buf.truncate((got as usize).min(buf.len()));
-        match mount_target(&buf).filter(|_| read) {
-            Some(t) => Seen::Mount(t),
-            None => Seen::Error(None),
-        }
-    } else if info.ReparseTag & SURROGATE != 0 {
-        Seen::Link
-    } else {
-        Seen::Plain
-    };
-    // SAFETY: the handle opened above, closed once.
-    unsafe { CloseHandle(h) };
-    answer
-}
-
-/// A mount point's substitute name (`\??\C:\target`, `\??\Volume{...}\`) from its reparse buffer:
-/// tag, length, reserved, then the substitute name's offset and length, the print name's, and the
-/// names.
-pub fn mount_target(b: &[u8]) -> Option<W> {
-    let at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
-    let (off, len) = (at(8)?, at(10)?);
-    let names = b.get(16..)?;
-    let raw = names.get(off..off.checked_add(len)?)?;
-    Some(raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect())
 }
 
 /// What a candidate is, asked of its verbatim path exactly (the engine's `fsprobe::attributes`
@@ -681,10 +576,12 @@ fn env_word(why: &str) -> &'static str {
     }
 }
 
-/// The profile folder names of this PC's other real user accounts (Windows' `ProfileList`, only
-/// SIDs `S-1-5-21-...` and `S-1-12-1-...`: no service or virtual account), the names masked "as
-/// words" in paths without `--private`. Never this account's, never a word of a path a PATH is
-/// made of (`bin`, `tools`...), never from outside text.
+/// The profile folders of this PC's other real user accounts (Windows' `ProfileList`, only SIDs
+/// `S-1-5-21-...` and `S-1-12-1-...`: no service or virtual account), each as its
+/// `ProfileImagePath` says, expanded (`C:\Users\alice`): without `--private`, a path that starts
+/// with one of them shows that folder's name masked (`Shown::mask`), by its position, never as a
+/// word found anywhere. Never this account's, nor a folder this account's lies in; never from
+/// outside text.
 pub fn other_accounts(own_sid: &str, own_profile: &[u16]) -> Vec<String> {
     use windows_sys::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW};
     const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
@@ -707,25 +604,30 @@ pub fn other_accounts(own_sid: &str, own_profile: &[u16]) -> Vec<String> {
     }
     // SAFETY: the key opened above, closed once.
     unsafe { RegCloseKey(key) };
-    let own_name = wide::lossy(wide::file_name(&env::norm(own_profile))).to_lowercase();
+    let own = env::norm(own_profile);
     let mut out: Vec<String> = Vec::new();
     for sid in sids.iter().filter(|s| (s.starts_with("S-1-5-21-") || s.starts_with("S-1-12-1-")) && !s.eq_ignore_ascii_case(own_sid)) {
         let Read::Value(v) = env::sys::read_value(HKEY_LOCAL_MACHINE, &format!(r"{LIST}\{sid}"), "ProfileImagePath", false) else { continue };
         let folder = env::norm(&env::sys::expand(&v.raw));
-        let name = wide::lossy(wide::file_name(&folder));
-        if maskable(&name, &own_name) && !out.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-            out.push(name);
+        let text = wide::lossy(&folder);
+        if maskable(&folder, &own) && !out.iter().any(|n| n.eq_ignore_ascii_case(&text)) {
+            out.push(text);
         }
     }
     out
 }
 
-/// Whether a profile folder name may be masked as a word: not empty, not this account's, not a
-/// word paths on PATH are made of.
-fn maskable(name: &str, own_name: &str) -> bool {
-    const WORDS: [&str; 22] = ["bin", "tools", "python", "git", "cmd", "node", "nodejs", "npm", "windows", "system32", "users", "appdata", "local", "roaming", "microsoft", "windowsapps", "scripts", "program files", "programs", "public", "default", "go"];
-    let l = name.trim().to_lowercase();
-    !l.is_empty() && l != own_name && !WORDS.contains(&l.as_str())
+/// Whether another account's profile folder may anchor a mask: a full path (a drive's or a
+/// share's) with a name of its own (no root alone), and not this account's profile folder nor
+/// one that folder lies in (the caller's own paths are always exact).
+fn maskable(folder: &[u16], own: &[u16]) -> bool {
+    let full = (folder.len() > 3 && folder[1] == wide::COLON && folder[2] == wide::BACKSLASH) || wide::starts_with_ic(folder, &w(r"\\"));
+    full && !wide::file_name(folder).is_empty() && !under(own, folder)
+}
+
+/// Whether `path` is `folder` or lies in it (ignoring case as the file system does).
+fn under(path: &[u16], folder: &[u16]) -> bool {
+    wide::starts_with_ic(path, folder) && (path.len() == folder.len() || path[folder.len()] == wide::BACKSLASH)
 }
 
 // ---------- the PC as the engine's jobs ask it ----------
@@ -1065,6 +967,9 @@ pub struct FileFacts {
     pub revocation_checked: Option<bool>,
     pub shim: Option<W>,
     pub runs_through: Option<String>,
+    /// The file was written, renamed, replaced or deleted while its signature was checked (the
+    /// signature is then unknown).
+    pub changed: bool,
 }
 
 /// A refused input file, as `not_read` says it.
@@ -1098,6 +1003,38 @@ fn open_here(p: &[u16], judge: &Judge) -> Result<(std::fs::File, Checked), NotRe
     }
 }
 
+/// What an open file is: its volume, its file index, its size and its last write.
+type FileStamp = Option<(u32, u64, u64, u64)>;
+
+/// `file`'s stamp, asked through its handle (None: Windows did not say).
+fn stamp_of(file: &std::fs::File) -> FileStamp {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    // SAFETY: plain data, filled by the call.
+    let mut b: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the open file's handle and the struct above.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut b) } == 0 {
+        return None;
+    }
+    let high = |h: u32, l: u32| (u64::from(h) << 32) | u64::from(l);
+    Some((b.dwVolumeSerialNumber, high(b.nFileIndexHigh, b.nFileIndexLow), high(b.nFileSizeHigh, b.nFileSizeLow), high(b.ftLastWriteTime.dwHighDateTime, b.ftLastWriteTime.dwLowDateTime)))
+}
+
+/// Whether the file checked through `file` is, after the check, still unwritten (the same size
+/// and last write through that handle as `before`) and still the file under its checked name
+/// (opened again through the guard: a regular file on this disk, no link, the same volume and
+/// file index). Anything unknown is a change.
+fn unchanged(before: FileStamp, file: &std::fs::File, checked: &Checked) -> bool {
+    let Some(was) = before else { return false };
+    if stamp_of(file) != Some(was) {
+        return false;
+    }
+    match guard::open_input(checked) {
+        Ok(again) => stamp_of(&again).is_some_and(|now| (now.0, now.1) == (was.0, was.1)),
+        Err(_) => false,
+    }
+}
+
 /// A file match's details (`path`; `from`: what is read for it, an alias's target), from this PC
 /// only: the file judged and opened through the guard first (`open_here`: a link, a device, a file
 /// off this PC is never read), its size, time and architecture from that open file; its version
@@ -1123,7 +1060,6 @@ pub fn file_details(path: &[u16], from: &[u16], judge: &Judge) -> FileFacts {
     let mut head = vec![0u8; 4096];
     let n = (&file).take(4096).read(&mut head).unwrap_or(0);
     head.truncate(n);
-    drop(file);
     let exact = verbatim_units(&checked);
     f.arch = crate::fileinfo::pe_arch(&head).map(str::to_string);
     if f.arch.is_some()
@@ -1131,7 +1067,16 @@ pub fn file_details(path: &[u16], from: &[u16], judge: &Judge) -> FileFacts {
     {
         (f.file_version, f.product, f.company) = (v.file_version, v.product, v.company);
     }
-    let (signature, signer, catalog, revocation) = match crate::authenticode::check(checked.as_path()) {
+    // The signature is checked through the guard's own handle (D-Path-1): shared for reading,
+    // writing and deleting, so the person can still delete or rename the file meanwhile, and
+    // never a second open by name. Whether it is still the same file, unwritten, under that name
+    // is asked afterwards (`unchanged`); if not, the verdict speaks for nothing there now.
+    let before = stamp_of(&file);
+    let verdict = crate::authenticode::check_open(checked.as_path(), &file);
+    f.changed = !unchanged(before, &file, &checked);
+    drop(file);
+    let (signature, signer, catalog, revocation) = match verdict {
+        _ if f.changed => ("unknown", None, false, None),
         crate::authenticode::Verdict::Signed { signer, catalog, note } => ("signed", Some(signer), catalog, Some(note.is_none())),
         crate::authenticode::Verdict::NotSigned => ("not_signed", None, false, None),
         crate::authenticode::Verdict::NotSignable => ("not_signable", None, false, None),
@@ -1171,16 +1116,16 @@ pub struct Services {
     /// The PC as the engine's jobs ask it (`ThisPc`; the tests' `fake::FakeSystem`), always seen
     /// through a `Reader`.
     pub pc: Arc<dyn System>,
-    /// Windows' drive table (`dos_device`), the walk's look at one path (`step`) and the probe of a
+    /// The walk's verdict on a checked path (`place`: the guard's walk) and the probe of a
     /// candidate (`probe_file`): the judge's and the resolver's eyes, given verbatim paths only.
-    pub device: DeviceFn,
-    pub step: StepFn,
+    pub place: PlaceFn,
     pub file: FileFn,
     /// Whether another process may be read (`may_read`).
     pub may_read: MayRead,
     /// A file match's details (`file_details`).
     pub details: Box<DetailsFn>,
-    /// Other real accounts' profile folder names (`other_accounts`), masked without `--private`.
+    /// Other real accounts' profile folders (`other_accounts`: `C:\Users\alice`), whose names are
+    /// masked without `--private` where a path starts with them.
     pub accounts: Vec<String>,
     /// The app's folders as the window would use them (`folders`): the journal is read from
     /// `local_data`, broadcast's stamp kept in `local_data\companion`.
@@ -1209,15 +1154,13 @@ pub struct Services {
 
 impl Services {
     pub fn real() -> Services {
-        let device: DeviceFn = Arc::new(dos_device);
-        let step_fn: StepFn = Arc::new(step);
-        let judge = Judge::new(device.clone(), step_fn.clone());
+        let place_fn: PlaceFn = Arc::new(place);
+        let judge = Judge::new(place_fn.clone());
         let elevated = guard::elevation();
         let (paths, own) = folders();
         Services {
             pc: Arc::new(ThisPc::new()),
-            device,
-            step: step_fn,
+            place: place_fn,
             file: Arc::new(probe_file),
             may_read: Arc::new(may_read),
             details: Box::new(move |p, from| file_details(p, from, &judge)),
@@ -1236,7 +1179,7 @@ impl Services {
     }
 
     fn judge(&self) -> Judge {
-        Judge::new(self.device.clone(), self.step.clone())
+        Judge::new(self.place.clone())
     }
 
     fn reader(&self) -> Arc<Reader> {
@@ -1497,17 +1440,24 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
 
 // ---------- showing paths: exact, and other accounts' profile folders masked (F10) ----------
 
-/// How paths are shown in one answer: the caller's own profile folder (whose name is never
-/// masked), and whether `--private` lifts the mask on other accounts'.
-struct Shown {
-    /// Other real accounts' profile folder names (`other_accounts`).
-    names: Vec<String>,
+/// How paths are shown in one answer: other accounts' profile folders (whose names are masked
+/// where a path starts with them), whether `--private` lifts that mask, and how a variable in a
+/// path is expanded to tell where it starts (the engine's own `System::expand`).
+struct Shown<'a> {
+    /// Other real accounts' profile folders (`other_accounts`), normalised (`env::norm`).
+    profiles: Vec<W>,
     private: bool,
+    expand: &'a dyn Fn(&[u16]) -> W,
 }
 
-impl Shown {
-    fn new(names: &[String], private: bool) -> Shown {
-        Shown { names: names.to_vec(), private }
+impl<'a> Shown<'a> {
+    fn new(profiles: &[String], private: bool, expand: &'a dyn Fn(&[u16]) -> W) -> Shown<'a> {
+        Shown { profiles: profiles.iter().map(|p| env::norm(&w(p))).filter(|p| !wide::file_name(p).is_empty()).collect(), private, expand }
+    }
+
+    /// The same, with `--private` (or not) as given.
+    fn with_private(&self, private: bool) -> Shown<'a> {
+        Shown { profiles: self.profiles.clone(), private, expand: self.expand }
     }
 
     /// One path or entry as text: lossy when it is not valid Unicode (and said so), cut at
@@ -1532,41 +1482,60 @@ impl Shown {
         (text, lossy, cut)
     }
 
-    /// Every part of a path (between `\`, `/` and `;`) that is, its quotes and spaces set aside,
-    /// the profile folder name of another real account (`names`) shown as `•••`, the quotes kept:
-    /// `"C:\Users\x\q"`, `%SystemDrive%\Users\x\...` and `D:\Profiles\x` are masked alike, typed or
-    /// expanded, by the same learned name.
+    /// Each entry of a text (between `;`) masked by POSITION (PATH-N-10): when the entry, its
+    /// quotes and spaces set aside, its variables expanded, `/` read as `\` and a `\\?\` prefix
+    /// set aside, starts with another real account's profile folder, that folder's name is shown
+    /// as `•••` where it stands in the text as written (the quotes kept): `"C:\Users\x\q"`,
+    /// `\\?\C:\Users\x\...`, `%SystemDrive%\Users\x\...` and `D:\Profiles\x` alike. A name that
+    /// only happens to be a part of some other path (`C:\Tools\x`) is never masked, whatever the
+    /// word.
     fn mask(&self, text: &str) -> String {
-        if self.names.is_empty() {
+        if self.profiles.is_empty() {
             return text.to_string();
         }
-        let mut out = String::with_capacity(text.len());
-        let mut part = String::new();
-        for c in text.chars() {
-            if matches!(c, '\\' | '/' | ';') {
-                self.push_part(&part, &mut out);
-                part.clear();
-                out.push(c);
-            } else {
-                part.push(c);
-            }
-        }
-        self.push_part(&part, &mut out);
-        out
+        let units: W = text.encode_utf16().collect();
+        let parts: Vec<W> = units.split(|&c| c == wide::SEMI).map(|e| self.mask_entry(e)).collect();
+        String::from_utf16_lossy(&parts.join(&wide::SEMI))
     }
 
-    fn push_part(&self, part: &str, out: &mut String) {
-        let quote = |c: char| c == '"' || c == ' ';
-        let core = part.trim_matches(quote);
-        let lower = core.to_lowercase();
-        if !core.is_empty() && self.names.iter().any(|n| n.to_lowercase() == lower) {
-            let lead = part.len() - part.trim_start_matches(quote).len();
-            out.push_str(&part[..lead]);
-            out.push_str(MASK);
-            out.push_str(&part[lead + core.len()..]);
-        } else {
-            out.push_str(part);
+    fn mask_entry(&self, e: &[u16]) -> W {
+        let quote = |c: &&u16| **c == wide::QUOTE || **c == wide::SPACE;
+        let lead = e.iter().take_while(quote).count();
+        let end = e.len() - e[lead..].iter().rev().take_while(quote).count();
+        let core = &e[lead..end];
+        // As compared: `/` as `\` (one unit for one, so positions hold), a `\\?\` prefix skipped.
+        let slashed = |v: &[u16]| -> W { v.iter().map(|&c| if c == wide::SLASH { wide::BACKSLASH } else { c }).collect() };
+        let skip = |v: &[u16]| if wide::starts_with_ic(v, &w(r"\\?\")) { 4 } else { 0 };
+        let written = slashed(core);
+        let expanded = slashed(&(self.expand)(core));
+        for p in &self.profiles {
+            if !under(&expanded[skip(&expanded)..], p) {
+                continue;
+            }
+            let name = wide::file_name(p);
+            let ws = skip(&written);
+            let at = if under(&written[ws..], p) {
+                // Written out: the name ends where the profile folder does.
+                Some(ws + p.len() - name.len())
+            } else {
+                // A variable (or a `..`) stands before it: the first part as written that is
+                // that name.
+                let mut start = 0;
+                written.split(|&c| c == wide::BACKSLASH).find_map(|part| {
+                    let here = start;
+                    start += part.len() + 1;
+                    wide::eq_ic(part, name).then_some(here)
+                })
+            };
+            if let Some(i) = at {
+                let i = lead + i;
+                let mut out = e[..i].to_vec();
+                out.extend(MASK.encode_utf16());
+                out.extend_from_slice(&e[i + name.len()..]);
+                return out;
+            }
         }
+        e.to_vec()
     }
 }
 
@@ -1939,13 +1908,15 @@ fn details_json(f: &FileFacts, sh: &Shown) -> J {
     o.set("revocation_checked", f.revocation_checked);
     o.set("shim", f.shim.as_ref().map(|s| sh.entry(s, false).0));
     o.set("runs_through", f.runs_through.as_ref().map(|s| sh.mask(s)));
+    o.set("changed", f.changed);
     o
 }
 
 /// `which`: the window's resolution for the context asked, every shell (or one), each match.
 fn which(l: &Which, s: &Services) -> Result<J, Failure> {
     let reader = s.reader();
-    let sh = Shown::new(&s.accounts, l.private);
+    let expand = |r: &[u16]| s.pc.expand(r);
+    let sh = Shown::new(&s.accounts, l.private, &expand);
     let summary_cmd = crate::text::clean_max(&core::lossy_os(&l.typed).0, SUMMARY_CMD);
     let kind = match l.command {
         crate::input::Command::Name(_) => "name",
@@ -2272,7 +2243,8 @@ fn entry_state(e: &health::Entry, judged: Result<(), &'static str>, facts: Optio
 /// PATH a program started now gets.
 fn path_cmd(private: bool, call: &Call, s: &Services) -> J {
     let reader = s.reader();
-    let sh = Shown::new(&s.accounts, private);
+    let expand = |r: &[u16]| s.pc.expand(r);
+    let sh = Shown::new(&s.accounts, private, &expand);
     let pr = controller::path_read_job(&*reader, s.now_s());
     let sys: Arc<dyn System> = reader.clone();
     let facts = controller::facts_job(&sys, &pr.entries);
@@ -2393,7 +2365,8 @@ fn entry_list(o: &mut J, key: &str, list: &[W], sh: &Shown) {
 /// `stale`: every process of this account against the PATH a program started now gets.
 fn stale_cmd(private: bool, call: &Call, s: &Services) -> J {
     let reader = s.reader();
-    let sh = Shown::new(&s.accounts, private);
+    let expand = |r: &[u16]| s.pc.expand(r);
+    let sh = Shown::new(&s.accounts, private, &expand);
     let read = controller::procs_job(&*reader);
     let problems: Vec<&str> = read.problems.iter().map(|p| problem_code(p)).collect();
     let compared = !problems.contains(&"no_fresh_path");
@@ -2486,7 +2459,8 @@ fn journal_value(v: Option<&crate::journal::Value>, exact: bool, sh: &Shown) -> 
 /// journal is said to be so (`usable: false`), never set aside or repaired (F16).
 fn history_cmd(values: bool, private: bool, call: &Call, s: &Services) -> J {
     let reader = s.reader();
-    let sh = Shown::new(&s.accounts, private);
+    let expand = |r: &[u16]| s.pc.expand(r);
+    let sh = Shown::new(&s.accounts, private, &expand);
     let file = s.paths.local_data.join("journal.json");
     let withheld = core::withheld(private, &["other_profile_names"]);
     let unusable = |state: &str, detail: Option<String>| {
@@ -2542,8 +2516,8 @@ fn history_cmd(values: bool, private: bool, call: &Call, s: &Services) -> J {
             let of = |m: crate::editor::Mark| -> Vec<W> { d.iter().filter(|l| l.mark == m).map(|l| l.text.clone()).collect() };
             let (added, removed, moved) = (of(crate::editor::Mark::Added), of(crate::editor::Mark::Removed), of(crate::editor::Mark::Moved));
             o.set("change", obj! { "added" => added.len(), "removed" => removed.len(), "moved" => moved.len() });
-            entry_list(&mut o, "added", &added, &Shown { names: sh.names.clone(), private: sh.private || exact });
-            entry_list(&mut o, "removed", &removed, &Shown { names: sh.names.clone(), private: sh.private || exact });
+            entry_list(&mut o, "added", &added, &sh.with_private(sh.private || exact));
+            entry_list(&mut o, "removed", &removed, &sh.with_private(sh.private || exact));
         } else {
             o.set("change", J::Null);
         }
@@ -2593,55 +2567,47 @@ fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'sta
     rx.recv_timeout(wait).ok()
 }
 
-/// The folder of the command line's own state (broadcast's stamp), through the path rule: made
-/// when it is not there yet (it is the app's own data folder), then it must be a folder on the
-/// drive its text names.
-fn stamp_folder(s: &Services) -> Result<Checked, Failure> {
-    let dir = s.paths.local_data.join("companion");
-    let refused = |r: guard::Refusal| Failure::refused("VibePath's own data folder could not be used for the broadcast's cool-down, so nothing was sent.", "stamp_place").with_path(&dir).with_detail(r.word());
-    let c = guard::check_path(&dir, &s.cwd, s).map_err(refused)?;
-    if (s.probe)(&c) == Probe::Missing {
-        std::fs::create_dir_all(c.as_path()).map_err(|e| Failure::new("io", "VibePath's own data folder could not be made for the broadcast's cool-down, so nothing was sent.").with_path(&dir).with_detail(core::os_words(&e)))?;
-    }
-    match (s.probe)(&c) {
-        Probe::Folder => Ok(c),
-        Probe::Elsewhere => Err(refused(guard::Refusal::LinkElsewhere)),
-        Probe::Unknown => Err(refused(guard::Refusal::UnknownFolder)),
-        _ => Err(refused(guard::Refusal::NotAFolder)),
-    }
+/// The folder of the command line's own state (broadcast's stamp): `companion` in VibePath's own
+/// data folder, held through the guard's own-folder walk (C-Path-1): from the drive down, a
+/// junction above the data folder judged by its target, no link of any kind from the data folder
+/// down, the missing folders made one at a time by the handle of the one above, and the last one
+/// held so it cannot be swapped while the stamp is read and written.
+fn stamp_folder(s: &Services) -> Result<guard::OwnFolder, Failure> {
+    guard::own_folder(&s.paths.local_data, &["companion"], true).map_err(|r| {
+        let detail = match r.os_error() {
+            Some(code) => crate::host::code_words(code),
+            None => r.word().to_string(),
+        };
+        Failure::refused("VibePath's own data folder could not be used for the broadcast's cool-down, so nothing was sent.", "stamp_place").with_path(&s.paths.local_data.join("companion")).with_detail(detail)
+    })
 }
 
 /// `broadcast`: the cool-down first (a stamp, read and written under a lock held for the whole
-/// step), then `WM_SETTINGCHANGE` "Environment" to every window, timed and bounded, then whether
-/// Explorer took the new PATH (asked 2 s later).
+/// step, all by the held folder's handle: C-Path-2, C-Path-3), then `WM_SETTINGCHANGE`
+/// "Environment" to every window, timed and bounded, then whether Explorer took the new PATH
+/// (asked 2 s later).
 fn broadcast_cmd(s: &Services) -> Outcome<J> {
-    use std::os::windows::fs::OpenOptionsExt;
     let dir = match stamp_folder(s) {
         Ok(d) => d,
         Err(f) => return Outcome::fail(f),
     };
-    // The lock: share 0, gone when closed (a killed command frees it).
-    const DELETE: u32 = 0x0001_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(dir.as_path().join("broadcast.lock"));
-    let _lock = match lock {
-        Ok(f) => f,
-        Err(e) if e.raw_os_error() == Some(32) => return Outcome::fail(Failure::new("busy", "Another broadcast is being sent right now.").with_state("busy_stamp")),
-        Err(e) => return Outcome::fail(Failure::new("io", "The broadcast's cool-down could not be kept, so nothing was sent.").with_detail(core::os_words(&e))),
-    };
-    let stamp_path = dir.as_path().join("broadcast.stamp");
-    let stamp = match guard::check_path(&stamp_path, &s.cwd, s) {
-        Ok(c) => c,
-        Err(r) => return Outcome::fail(Failure::refused("The broadcast's cool-down could not be kept, so nothing was sent.", "stamp_place").with_detail(r.word())),
+    let kept = "The broadcast's cool-down could not be kept, so nothing was sent.";
+    // The lock: made or opened as itself by the folder's handle (a link or a hard link there is
+    // refused, never followed), then held with no sharing and gone when closed (a killed command
+    // frees it); its delete is of the lock file itself.
+    let _lock = match dir.lock("broadcast.lock") {
+        Ok(l) => l,
+        Err(guard::AtError::Busy) => return Outcome::fail(Failure::new("busy", "Another broadcast is being sent right now.").with_state("busy_stamp")),
+        Err(guard::AtError::Io(e)) => return Outcome::fail(Failure::new("io", kept).with_detail(core::os_words(&e))),
+        Err(e) => return Outcome::fail(Failure::refused(kept, "stamp_place").with_detail(e.word())),
     };
     let now = (s.now_ms)();
-    let last = match guard::read_capped(&stamp, STAMP_CAP) {
+    let last = match dir.read_capped("broadcast.stamp", STAMP_CAP) {
         Ok(b) => std::str::from_utf8(&b).ok().and_then(|t| t.trim().parse::<i64>().ok()),
         Err(guard::ReadRefusal::Missing) => None,
         // A stamp that is no plain file of ours (a link, a device): not used, not trusted.
         Err(guard::ReadRefusal::Io(e)) => return Outcome::fail(Failure::new("io", "The broadcast's cool-down could not be read, so nothing was sent.").with_detail(core::os_words(&e))),
-        Err(r) => return Outcome::fail(Failure::refused("The broadcast's cool-down could not be kept, so nothing was sent.", "stamp_place").with_detail(r.word())),
+        Err(r) => return Outcome::fail(Failure::refused(kept, "stamp_place").with_detail(r.word())),
     };
     // A stamp from the future (a clock set back) does not hold the step back for ever.
     if let Some(t) = last.filter(|t| *t <= now)
@@ -2651,11 +2617,12 @@ fn broadcast_cmd(s: &Services) -> Outcome<J> {
         return Outcome::fail(Failure::refused("A broadcast was sent less than 30 seconds ago; it can be sent again once that time is up.", "cooling_down").with_items(vec![J::from(left)]));
     }
     // The stamp first: a caller killed while the message goes out is still held to the cool-down.
-    if let Err(e) = guard::write_output(&stamp, now.to_string().as_bytes(), true, &Protected::new(Vec::new(), false)) {
+    // Written whole through the held folder (a temporary file renamed over the name: a link there
+    // loses its name, its target is never written).
+    if let Err(e) = dir.write("broadcast.stamp", now.to_string().as_bytes(), true) {
         let detail = match e {
-            guard::WriteError::Io(io) => core::os_words(&io),
-            guard::WriteError::Refused(r) => r.word().to_string(),
-            guard::WriteError::Exists => "exists".to_string(),
+            guard::AtError::Io(io) => core::os_words(&io),
+            other => other.word().to_string(),
         };
         return Outcome::fail(Failure::new("io", "The broadcast's cool-down could not be written, so nothing was sent.").with_detail(detail));
     }

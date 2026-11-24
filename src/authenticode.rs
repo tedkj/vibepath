@@ -2,9 +2,10 @@
 //! authenticode.rs, cut to what VibePath shows): `WinVerifyTrust` with the generic Authenticode
 //! policy, no UI, revocation from the cache only (no network). Windows' own files carry no
 //! signature of their own but are listed in a signed catalog: those are looked up in the
-//! system's catalogs (portable executables only). The file is read through one handle held
-//! without delete sharing, so nothing is renamed over it meanwhile. A file that cannot be read
-//! is "unknown", never "not signed".
+//! system's catalogs (portable executables only). The file is read through one handle: the
+//! window's (`check`) is held without delete sharing, so nothing is renamed over it meanwhile; the
+//! command line hands its own (`check_open`: the guard's, shared every way, the identity compared
+//! afterwards). A file that cannot be read is "unknown", never "not signed".
 //!
 //! Blocking (a catalog lookup hashes the whole file): call it on a worker.
 
@@ -218,22 +219,30 @@ fn open_held(path: &Path) -> Result<std::fs::File, String> {
     }
 }
 
-/// `path`'s signature.
+/// `path`'s signature, read through `open_held`'s handle (the window's route).
 pub fn check(path: &Path) -> Verdict {
+    match open_held(path) {
+        Ok(file) => check_open(path, &file),
+        Err(e) => Verdict::Error(e),
+    }
+}
+
+/// The signature of the file open as `file` (read through that handle only; `path` is the name
+/// it was opened by, which Windows takes for the kind of file and the catalog member's name). The
+/// caller chose the handle's sharing: the command line's is the guard's, shared for deleting too,
+/// so a person can delete or rename the file while it is checked; it compares the file's identity
+/// afterwards itself.
+pub fn check_open(path: &Path, file: &std::fs::File) -> Verdict {
     use windows_sys::Win32::Security::WinTrust::*;
-    let file = match open_held(path) {
-        Ok(f) => f,
-        Err(e) => return Verdict::Error(e),
-    };
     let wide = crate::host::wide_path(path);
     let mut info = WINTRUST_FILE_INFO { cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: wide.as_ptr(), hFile: file.as_raw_handle(), pgKnownSubject: std::ptr::null_mut() };
     let mut data = WINTRUST_DATA { dwUnionChoice: WTD_CHOICE_FILE, ..Default::default() };
     data.Anonymous.pFile = &mut info;
     // SAFETY: the union points at `info`, which lives through the call.
     let (code, signer) = unsafe { trust(data) };
-    if code == TRUST_E_NOSIGNATURE && is_pe(&file) {
+    if code == TRUST_E_NOSIGNATURE && is_pe(file) {
         // SAFETY: the open file's handle, held through the lookup.
-        if let Some((c, s)) = unsafe { catalog(path, &file) } {
+        if let Some((c, s)) = unsafe { catalog(path, file) } {
             return classify(c, s, true);
         }
     }
