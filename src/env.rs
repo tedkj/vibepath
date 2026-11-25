@@ -539,8 +539,19 @@ pub mod sys {
     }
 
     pub fn profile_dir() -> W {
+        profile_dir_by(&crate::host::known_folder)
+    }
+
+    /// `profile_dir` for the command line: fetched without Windows checking that it is there
+    /// (`cli_guard::known_folder_unverified`), so a profile folder redirected to a share is never
+    /// contacted to find its name; every folder looked in is judged first (`companion::Judge`).
+    pub fn profile_dir_unverified() -> W {
+        profile_dir_by(&crate::cli_guard::known_folder_unverified)
+    }
+
+    fn profile_dir_by(fetch: &dyn Fn(&windows_sys::core::GUID) -> Option<std::path::PathBuf>) -> W {
         use windows_sys::Win32::UI::Shell::FOLDERID_Profile;
-        crate::host::known_folder(&FOLDERID_Profile).map(|p| crate::wide::of_os(p.as_os_str())).unwrap_or_default()
+        fetch(&FOLDERID_Profile).map(|p| crate::wide::of_os(p.as_os_str())).unwrap_or_default()
     }
 
     pub fn own_cwd() -> Option<W> {

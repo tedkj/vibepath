@@ -5,7 +5,9 @@
 //! system's catalogs (portable executables only). The file is read through one handle: the
 //! window's (`check`) is held without delete sharing, so nothing is renamed over it meanwhile; the
 //! command line hands its own (`check_open`: the guard's, shared every way, the identity compared
-//! afterwards). A file that cannot be read is "unknown", never "not signed".
+//! afterwards). Windows reads a portable executable through the handle but an MSI or MSIX package
+//! by its path, so any file that is not a portable executable has its name held for the check
+//! (`hold_by_name`). A file that cannot be read is "unknown", never "not signed".
 //!
 //! Blocking (a catalog lookup hashes the whole file): call it on a worker.
 
@@ -133,13 +135,83 @@ unsafe fn trust(mut data: windows_sys::Win32::Security::WinTrust::WINTRUST_DATA)
     }
 }
 
+/// The furthest a PE header may start (the u32 at 0x3C): real ones sit within the first few
+/// hundred bytes; anything past this is no program file.
+const PE_OFFSET_CAP: u64 = 64 * 1024;
+
+/// A portable executable (exe, dll, sys...): "MZ" at the start AND "PE\0\0" at the offset the
+/// little-endian u32 at 0x3C names, read bounds-checked (VibeVerify's rule: Windows reads a file
+/// with "MZ" alone, an MSI so named, by PATH, so it must be held by name). A short file, an offset
+/// past the file or past `PE_OFFSET_CAP`, or a read error: no portable executable.
 fn is_pe(file: &std::fs::File) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = file;
-    let mut b = [0u8; 2];
-    let ok = f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut b).is_ok() && &b == b"MZ";
+    let mut check = || -> std::io::Result<bool> {
+        let len = f.metadata()?.len();
+        let mut head = [0u8; 0x40];
+        f.seek(SeekFrom::Start(0))?;
+        f.read_exact(&mut head)?;
+        if &head[..2] != b"MZ" {
+            return Ok(false);
+        }
+        let at = u64::from(u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]));
+        if !(0x40..=PE_OFFSET_CAP).contains(&at) || at.saturating_add(4) > len {
+            return Ok(false);
+        }
+        let mut sig = [0u8; 4];
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut sig)?;
+        Ok(&sig == b"PE\0\0")
+    };
+    let ok = check().unwrap_or(false);
     let _ = f.seek(SeekFrom::Start(0));
     ok
+}
+
+/// The words for a file another program holds so that its name cannot be held for the check.
+pub const IN_USE: &str = "the file is in use by another program";
+/// The words for a file whose name named another file by the time it was held.
+pub const CHANGED: &str = "the file changed while it was checked";
+
+/// A file's volume and index, asked through its handle (None: Windows did not say).
+fn file_id(file: &std::fs::File) -> Option<(u32, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    // SAFETY: plain data, filled by the call.
+    let mut b: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the open file's handle and the struct above.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut b) } == 0 {
+        return None;
+    }
+    Some((b.dwVolumeSerialNumber, (u64::from(b.nFileIndexHigh) << 32) | u64::from(b.nFileIndexLow)))
+}
+
+/// The name of a file that is not a portable executable, held for the check: Windows reads an MSI
+/// or MSIX package BY PATH and ignores the handle (measured in VibeVerify), so a file shared for
+/// deleting could be swapped under its name mid-check into a false "signed". Opened again by
+/// `path` sharing reading and writing only (nothing can be renamed over the name, nor the file
+/// renamed away or deleted, while it is open), as itself (a link there is opened as the link, never
+/// followed), and it must be the very file `first` is (by volume and index). A sharing violation
+/// (another program holds it with delete access, or shares no reading) is "in use".
+fn hold_by_name(path: &Path, first: &std::fs::File) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let held = match std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(32) => return Err(IN_USE.into()),
+        Err(e) => {
+            return Err(match e.raw_os_error() {
+                Some(5) => "access denied".into(),
+                Some(c) => crate::host::code_words(c as u32),
+                None => e.to_string(),
+            });
+        }
+    };
+    match (file_id(first), file_id(&held)) {
+        (Some(a), Some(b)) if a == b => Ok(held),
+        _ => Err(CHANGED.into()),
+    }
 }
 
 fn hex(b: &[u8]) -> String {
@@ -219,20 +291,51 @@ fn open_held(path: &Path) -> Result<std::fs::File, String> {
     }
 }
 
-/// `path`'s signature, read through `open_held`'s handle (the window's route).
+/// `path`'s signature, read through `open_held`'s handle (the window's route: that handle already
+/// holds the name, or it is a portable executable's, read through the handle).
 pub fn check(path: &Path) -> Verdict {
     match open_held(path) {
-        Ok(file) => check_open(path, &file),
+        Ok(file) => verdict_of(path, &file),
         Err(e) => Verdict::Error(e),
     }
 }
 
-/// The signature of the file open as `file` (read through that handle only; `path` is the name
-/// it was opened by, which Windows takes for the kind of file and the catalog member's name). The
-/// caller chose the handle's sharing: the command line's is the guard's, shared for deleting too,
-/// so a person can delete or rename the file while it is checked; it compares the file's identity
-/// afterwards itself.
+/// The signature of the file open as `file` (`path` is the name it was opened by, which Windows
+/// takes for the kind of file and the catalog member's name). The caller chose the handle's
+/// sharing: the command line's is the guard's, shared for deleting too, so a person can delete or
+/// rename the file while it is checked; it compares the file's identity afterwards itself. A
+/// portable executable is read through that handle only; any other kind (an MSI or MSIX package,
+/// which Windows reads by path; a script, held too to be safe) has its name held for the check
+/// (`hold_by_name`) and is re-identified after it: a file that cannot be held, or that is no
+/// longer the one held, is unknown.
 pub fn check_open(path: &Path, file: &std::fs::File) -> Verdict {
+    check_open_then(path, file, || {})
+}
+
+/// `check_open`, with `meanwhile` run while the check holds what it holds (the tests try to rename
+/// over the name there).
+fn check_open_then(path: &Path, file: &std::fs::File, meanwhile: impl FnOnce()) -> Verdict {
+    if is_pe(file) {
+        let v = verdict_of(path, file);
+        meanwhile();
+        return v;
+    }
+    let held = match hold_by_name(path, file) {
+        Ok(h) => h,
+        Err(e) => return Verdict::Error(e),
+    };
+    let v = verdict_of(path, &held);
+    meanwhile();
+    // Re-identified after the check: the name still holds the file first opened.
+    match (file_id(file), file_id(&held)) {
+        (Some(a), Some(b)) if a == b => v,
+        _ => Verdict::Error(CHANGED.into()),
+    }
+}
+
+/// Windows' answer for the file open as `file` (a catalog lookup for a portable executable that
+/// carries no signature of its own).
+fn verdict_of(path: &Path, file: &std::fs::File) -> Verdict {
     use windows_sys::Win32::Security::WinTrust::*;
     let wide = crate::host::wide_path(path);
     let mut info = WINTRUST_FILE_INFO { cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: wide.as_ptr(), hFile: file.as_raw_handle(), pgKnownSubject: std::ptr::null_mut() };

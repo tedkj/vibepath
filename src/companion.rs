@@ -287,7 +287,7 @@ const BROADCAST: Cmd = Cmd {
 };
 
 /// Every `error.state` word VibePath's command line gives beyond core's.
-const STATES: &[&str] = &["cooling_down", "busy_stamp", "stamp_place"];
+const STATES: &[&str] = &["cooling_down", "busy_stamp", "stamp_place", PROFILE_OFF_PC];
 
 /// VibePath's command line as `cli_core` takes it.
 pub static APP: core::App = core::App {
@@ -304,7 +304,7 @@ pub static APP: core::App = core::App {
     reads_files: true,
     notes: &[
         "It never runs the command it is asked about, nor any match, nor any other program: what would run is worked out from PATH, PATHEXT, App Paths, the shells' own commands and App Execution Aliases by looking at the registry and this PC's own disks. It never changes PATH or any other setting (planning and applying a change is done in VibePath's window for now), never opens a window, a dialog or a UAC prompt, never asks for administrator rights and never changes the window's settings or journal; broadcast writes only its own cool-down stamp.",
-        "It contacts no other machine itself (which --details checks signatures with revocation lists and certificates from Windows' cache only, but Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com). A PATH entry, current folder, App Paths target or typed path on a share (\\\\server\\...), on a mapped network drive or any drive that is not one of this PC's own disks, behind a symbolic link or a junction whose target is any of those, written as a device path (any spelling of \\\\?\\, \\\\.\\, \\??\\ but a plain \\\\?\\X:\\), or with a folder name ending in a dot or a space is listed but never looked in or at (state or reason off_machine, link, device, not_a_path; which then says judged: partial). Every path that is looked at is opened in its verbatim form, exactly as it was judged. A typed path on a share is taken only when a drive letter is mapped to its server, and even then not looked in.",
+        "It contacts no other machine itself (which --details checks signatures with revocation lists and certificates from Windows' cache only, but Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com). A PATH entry, current folder, App Paths target or typed path on a share (\\\\server\\...), on a mapped network drive or any drive that is not one of this PC's own disks, behind a symbolic link or a junction whose target is any of those, written as a device path (any spelling of \\\\?\\, \\\\.\\, \\??\\ but a plain \\\\?\\X:\\), or with a folder name ending in a dot or a space is listed but never looked in or at (state or reason off_machine, link, device, not_a_path; which then says judged: partial). Every path that is looked at is opened in its verbatim form, exactly as it was judged. A typed path on a share is taken only when a drive letter is mapped to its server, and even then not looked in. VibePath's own folders and your profile folder are named without Windows checking that they are there, so a profile kept on a server is never opened: history and broadcast then answer profile_off_pc, and an --out inside such a folder is refused (own_folder).",
         "PATH entries are your own data: your User PATH, your own profile folder and this command line's own environment are exact. Other accounts' profile folder names in Machine PATH, in other processes' paths and in history are masked (C:\\Users\\•••\\...) unless --private is given. Of another process's environment only PATH, PATHEXT and whether NoDefaultCurrentDirectoryInExePath is set are read into the answer: no other variable's name or value, with or without --private.",
         "A process is pid plus started (its start, RFC 3339 with milliseconds): stale gives both; give both to which (--context <pid> --started <time>), and a PID that belongs to another process by now answers changed. Another process is read only when it runs as this account at the same or a lower integrity level: an elevated shell reads elevated processes too; another account's never (other_user); one that cannot be opened at all, or whose owner cannot be read, is not_readable. Of a process that is not read nothing is said but that state.",
         "--context self is the environment this command line inherited from whatever started it: an agent's or a script's shell, with its current folder.",
@@ -698,8 +698,10 @@ impl System for ThisPc {
     fn own_cwd(&self) -> Option<W> {
         env::sys::own_cwd()
     }
+    /// Fetched unverified: Windows does not look for the folder (a profile on a share is never
+    /// contacted to name it); the judge places it before anything is looked up in it.
     fn profile_dir(&self) -> W {
-        env::sys::profile_dir()
+        env::sys::profile_dir_unverified()
     }
     fn system_dirs(&self) -> (W, W, W) {
         env::sys::system_dirs()
@@ -1164,7 +1166,7 @@ impl Services {
             file: Arc::new(probe_file),
             may_read: Arc::new(may_read),
             details: Box::new(move |p, from| file_details(p, from, &judge)),
-            accounts: other_accounts(&env::sys::user_sid(), &env::sys::profile_dir()),
+            accounts: other_accounts(&env::sys::user_sid(), &env::sys::profile_dir_unverified()),
             paths,
             own,
             write: Box::new(guard::write_output),
@@ -1205,10 +1207,11 @@ impl Places for Services {
 /// dev home's in a dev-hooks build with VIBEPATH_DEV_HOME set (it wins, as in `main`); a portable
 /// copy's (`portable::paths`) when a `portable` file is beside this exe or its volume is removable
 /// (`portable::has_marker`, `on_removable`: `portable::detect` would write a probe file there);
-/// else the profile's (`host::paths()`). Beside them every one of those, which `--out` never
-/// writes into.
+/// else the profile's (`host::paths_unverified`: fetched without Windows checking that they are
+/// there, so a profile redirected to a share is never contacted; `own_off_pc` judges the text).
+/// Beside them every one of those, which `--out` never writes into.
 pub fn folders() -> (crate::host::Paths, Vec<PathBuf>) {
-    let installed = crate::host::paths();
+    let installed = crate::host::paths_unverified();
     let exe = std::env::current_exe().unwrap_or_default();
     let portable = exe.parent().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(crate::portable::paths);
     let mut own = vec![installed.config.clone(), installed.local_data.clone()];
@@ -1225,6 +1228,94 @@ pub fn folders() -> (crate::host::Paths, Vec<PathBuf>) {
         own.extend([chosen.config.clone(), chosen.local_data.clone()]);
     }
     (chosen, own)
+}
+
+// ---------- VibePath's own folders off this PC (a profile kept on a server) ----------
+
+/// The state word of a command that needs VibePath's own data folder when that folder is not on
+/// this PC.
+pub const PROFILE_OFF_PC: &str = "profile_off_pc";
+
+/// Whether one of VibePath's own folders is on this PC, by the judge (`Judge`: the path rule with
+/// no server known, then the guard's walk through `place`, nothing followed): taken, or its drive
+/// not there (nothing past it can be reached; its text still protects it). Every other refusal (a
+/// share, a mapped network drive, a link, a device, an odd name, a part that cannot be looked at)
+/// is off this PC: the folder is then never opened.
+fn own_on_pc(s: &Services, p: &Path) -> bool {
+    matches!(s.judge().check(&wide::of_os(p.as_os_str())), Ok(_) | Err("no_drive"))
+}
+
+/// The own folders split: on this PC (protected by the guard, which opens them) and not (compared
+/// by text only, `off_pc_refusal`).
+fn own_off_pc(s: &Services) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    s.own.iter().cloned().partition(|p| own_on_pc(s, p))
+}
+
+/// The refusal of a command that needs VibePath's own data folder (the journal, the cool-down's
+/// stamp) when it is not on this PC; nothing there is opened.
+fn own_data_here(s: &Services) -> Result<(), Failure> {
+    if own_on_pc(s, &s.paths.local_data) {
+        return Ok(());
+    }
+    Err(Failure::refused("VibePath's own data folder is not on this PC (a profile kept on a server), so it was not opened.", PROFILE_OFF_PC).with_path(&s.paths.local_data))
+}
+
+/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
+/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
+/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
+/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
+/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
+/// case with no trailing separator.
+fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<W>) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
+    let mut v: W = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
+    for _ in 0..4 {
+        if starts(&v, r"\\?\UNC\") {
+            v = [w(r"\\"), v[8..].to_vec()].concat();
+        } else if starts(&v, r"\\?\") {
+            v = v[4..].to_vec();
+        }
+        let letter = v.len() >= 2 && v[1] == wide::COLON && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
+        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
+        let rest = v[2..].to_vec();
+        if starts(&target, r"\??\UNC\") {
+            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
+            break;
+        }
+        if starts(&target, r"\??\") {
+            v = [target[4..].to_vec(), rest].concat();
+            continue;
+        }
+        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
+        let t = String::from_utf16_lossy(&target);
+        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
+            v = [w(r"\\"), w(&t[at..]), rest].concat();
+        }
+        break;
+    }
+    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
+}
+
+/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
+fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<W>) -> bool {
+    let k = share_key(path, table);
+    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
+}
+
+/// The refusal of an `--out` inside an own folder that is not on this PC (`own_off_pc`), by its
+/// text alone (case-blind, whole parts, a mapped letter through its share from `table`: Windows'
+/// drive table, read locally), in core's shape (`own_folder`), before core runs: so a session
+/// connected to that server can never replace the window's files there. None: core judges the line
+/// as always.
+fn off_pc_refusal(args: &[OsString], s: &Services, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<W>) -> Option<(String, i32)> {
+    if off_pc.is_empty() {
+        return None;
+    }
+    let p = core::parse(&APP, args).ok()?;
+    let v = p.text("--out")?;
+    let c = guard::check_path(Path::new(v), &s.cwd, s).ok()?;
+    inside_by_share(c.as_path(), off_pc, table).then(|| (core::render::<()>(&APP, s.elevated, Some(p.name()), None, Some(&core::file_refusal(&APP, "--out", &[".json"], Path::new(v), guard::Refusal::OwnFolder))), 1))
 }
 
 // ---------- the command line, typed ----------
@@ -1396,7 +1487,14 @@ pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
 /// asked, 1 did not, 2 the line was wrong.
 pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     let write: &core::Writer = &*s.write;
-    let world = core::World { places: s, probe: &*s.probe, write, protected: Protected::new(s.own.clone(), s.protect_system), elevated: s.elevated, cwd: s.cwd.clone() };
+    // An own folder that is not on this PC (a profile redirected to a share) is never opened: it is
+    // left out of the folders the guard opens to protect, and an output inside it is refused by
+    // its text before core runs (`own_off_pc`, `off_pc_refusal`).
+    let (here, off_pc) = own_off_pc(s);
+    if let Some(refused) = off_pc_refusal(args, s, &off_pc, &dos_device) {
+        return refused;
+    }
+    let world = core::World { places: s, probe: &*s.probe, write, protected: Protected::new(here, s.protect_system), elevated: s.elevated, cwd: s.cwd.clone() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never in a shipped
         // build.
@@ -1429,8 +1527,13 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
         Line::Which { typed, command, context, started, shells, details, private } => which(&Which { typed, command, context, started, shells, details, private }, s),
         Line::Path { private } => Ok(path_cmd(private, call, s)),
         Line::Stale { private } => Ok(stale_cmd(private, call, s)),
-        Line::History { values, private } => Ok(history_cmd(values, private, call, s)),
-        Line::Broadcast => return broadcast_cmd(s),
+        // Both need VibePath's own data folder (the journal, the cool-down's stamp): one that is not
+        // on this PC is refused before anything there is opened.
+        Line::History { values, private } => own_data_here(s).map(|_| history_cmd(values, private, call, s)),
+        Line::Broadcast => match own_data_here(s) {
+            Ok(()) => return broadcast_cmd(s),
+            Err(f) => Err(f),
+        },
     };
     match r {
         Ok(j) => Outcome::ok(j),
