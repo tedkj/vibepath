@@ -334,7 +334,7 @@ const HISTORY: Cmd = Cmd {
         core::private(PRIVATE),
     ],
     examples: &["history", "history --limit 5 --values", "history --out history.json"],
-    result: "summary (counts only), file (false: no journal yet), usable (false: the journal could not be read as one: it was left exactly as it is), state (when not usable: of journal_state_values), detail (Windows' words, when it could not be read), entries [ { id, at, hive (machine | user), state (of entry_state_values), usable (false: an entry VibePath cannot read; only its id when one is there), by (of by_values: which program made it), interrupted (true: pending, and the program making it is gone: the next apply or undo settles it by what the registry holds), change { added, removed, moved } (counts; null when a value is too large to compare), added [ entries ], added_total, removed [ entries ], removed_total, undoes (the change it undid or went back to), settled_as (of settled_values: which of before and after the registry holds now, a fact read now: the entry is not touched; null when it cannot be read), can_undo (undo <id> would go back now), why_not (of why_not_values, when it would not), before and after { type, value, cut, lossy } (with --values; null for no value) } ], entries_total, more, withheld. Machine PATH entries name other accounts' profile folders masked without --private; User PATH's are exact.",
+    result: "summary (counts only), file (false: no journal yet), usable (false: the journal could not be read as one: it was left exactly as it is), state (when not usable: of journal_state_values), detail (Windows' words, when it could not be read), entries [ { id, at, hive (machine | user), state (of entry_state_values), usable (false: an entry VibePath cannot read; only its id when one is there), by (of by_values: which program made it), interrupted (true: pending, and the program making it is gone: the next apply or undo settles it by what the registry holds), change { added, removed, moved } (counts; null when a value is too large to compare), added [ entries ], added_total, removed [ entries ], removed_total, undoes (the change it undid or went back to), settled_as (of settled_values: which of before and after the registry holds now, a fact read now: the entry is not touched; null when it cannot be read), can_undo (undo <id> would go back now, by the journal's rule), why_not (of why_not_values, when it would not), undo_adds (User PATH: how many entries going back would put back into User PATH as it is now; 0 when it only removes; undo judges each as plan --add judges a folder and may answer needs_window; null for Machine PATH), before and after { type, value, cut, lossy } (with --values; null for no value) } ], entries_total, more, withheld. Machine PATH entries name other accounts' profile folders masked without --private; User PATH's are exact.",
     notes: &["VibePath keeps the last 200 changes per PC and account, the window's and this command line's together: changes applied one after another here push the oldest out, the window's too (the first .reg copy of each PATH stays beside the journal)."],
     values: &[("journal_state", JOURNAL_STATE_VALUES), ("state", ENTRY_KIND_VALUES), ("by", BY_VALUES), ("settled_as", SETTLED_VALUES), ("why_not", WHY_NOT_VALUES)],
     ..Cmd::EMPTY
@@ -347,7 +347,7 @@ const PLAN: Cmd = Cmd {
     purpose: "Work out a change to User PATH and save it as a plan to apply (the window's editor and Preview): add folders, remove or move entries, clean hidden characters out, tidy away dead and repeated entries, or go back to a version the journal holds. It changes nothing; the plan holds the exact value it was made from and the exact value it would write, and what every folder it adds looked like.",
     args: &[HIVE],
     options: &[
-        Opt { name: "--add", kind: core::Kind::Repeat(ADD_MAX), ty: Type::Text("folder"), default: Def::None, meaning: "A folder to add (up to 16), written out in full: X:\\folder\\..., on a fixed disk of this PC, no variable (no %), no . or .. part, no ; or quote. It must be there now, be a folder, be reached without a symbolic link (a junction onto this PC's disks is judged by where it leads), not be under a Temp or Downloads folder, not be writable, deletable or owned by any other account (neither it nor a folder above it: another account could put a program there that runs as you), not be an online-only cloud folder, and hold no link, no program named as one of Windows' own commands and no program another account may rewrite or owns (nor hand every new file in it to another account). Else the plan is not ready (ready false; apply refuses needs_window): a folder other accounts can write (a folder made under a drive's root usually is) is not added by the command line; VibePath's window can add it. Added at the end unless --first, --before or --after places them, in the order given." },
+        Opt { name: "--add", kind: core::Kind::Repeat(ADD_MAX), ty: Type::Text("folder"), default: Def::None, meaning: "A folder to add (up to 16), written out in full: X:\\folder\\..., on a fixed disk of this PC, no variable (no %), no . or .. part, no ; or quote. It must be there now, be a folder, be reached without a symbolic link (a junction onto this PC's disks is judged by where it leads), not be under a Temp or Downloads folder, not be writable, deletable or owned by any other account (neither it nor a folder above it: another account could put a program there that runs as you), not be an online-only cloud folder, and hold no link, no program named as one of Windows' own commands and no program or DLL another account may rewrite or owns (nor hand every new file in it to another account): each program (by Windows' PATHEXT, the registry's and this command line's) and each DLL is judged by its own permissions, read without opening its contents, at most 2 000 of them in a folder (more: too_many_programs), within 90 seconds for the whole command (past it: not_checked). Else the plan is not ready (ready false; apply refuses needs_window): a folder other accounts can write (a folder made under a drive's root usually is) is not added by the command line; VibePath's window can add it. Added at the end unless --first, --before or --after places them, in the order given." },
         Opt { name: "--remove", kind: core::Kind::Repeat(REMOVE_MAX), ty: Type::Text("entry"), default: Def::None, meaning: "An entry to remove (up to 64): every entry it names (repeats of one folder by text are all named). An entry is named by its text as stored (compared as VibePath compares entries: case, surrounding quotes and spaces, / for \\, a trailing \\ and . or .. parts do not count; never by what a variable expands to) or by #N, its number as path lists it (index); so for --move, --before and --after." },
         Opt { name: "--move", kind: core::Kind::Repeat(MOVE_MAX), ty: Type::Text("entry"), default: Def::None, meaning: "An entry to move (up to 16), each naming exactly one entry; with --first, --before or --after (which it needs). A moved entry is judged as an added folder is." },
         Opt::flag("--first", "The added or moved entries go first in User PATH."),
@@ -1776,6 +1776,8 @@ pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
 /// The document and the exit code for a command line (`cli_core::execute`): 0 did everything
 /// asked, 1 did not, 2 the line was wrong.
 pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
+    // This command's deadline for judging what is inside the folders it adds.
+    DEADLINE.with(|d| d.set(Some(std::time::Instant::now() + JUDGE_BUDGET)));
     let write: &core::Writer = &*s.write;
     // An own folder that is not on this PC (a profile redirected to a share) is never opened: it is
     // left out of the folders the guard opens to protect, and an output inside it is refused by
@@ -2951,6 +2953,20 @@ fn history_cmd(values: bool, private: bool, call: &Call, s: &Services) -> J {
         let can = undo_check(&e, &now[1].1, user_hidden);
         o.set("can_undo", can.is_ok());
         o.set("why_not", can.err());
+        // How many entries going back would put back into User PATH as it is now (undo judges
+        // each as --add judges a folder, and may answer needs_window).
+        let adds = (hive == Hive::User).then(|| match &e.before {
+            None => 0,
+            Some(b) => {
+                let back = b.to_env();
+                let live = now[1].1.value();
+                let old: Vec<W> = live.filter(|v| !v.raw.is_empty()).map(|v| wide::split_semi(&v.raw)).unwrap_or_default();
+                let items: Vec<Item> = if back.raw.is_empty() { Vec::new() } else { wide::split_semi(&back.raw).into_iter().enumerate().map(|(i, t)| Item { id: i, orig: None, text: t }).collect() };
+                let expand_as = |kind: env::Kind, t: &[u16]| if kind == env::Kind::ExpandSz { reader.expand(t) } else { t.to_vec() };
+                put_back(&old, live.map_or(env::Kind::ExpandSz, |v| v.kind), &items, back.kind.restored(), &expand_as).len()
+            }
+        });
+        o.set("undo_adds", adds);
         if values {
             o.set("before", journal_value(e.before.as_ref(), exact, &sh));
             o.set("after", journal_value(e.after.as_ref(), exact, &sh));
@@ -3472,10 +3488,75 @@ pub fn judge_folder(c: &Checked) -> Folder {
         Err(guard::AtError::Io(e)) => return refused("not_checked", Some(core::os_words(&e))),
         Err(e) => return refused("not_checked", Some(e.word().to_string())),
     };
-    match judge_inside(held, &listing) {
+    match judge_inside(held, &listing, command_deadline()) {
         Ok(files) => Folder { verdict: Ok(()), detail: None, real, id, files },
         Err((why, detail)) => refused(why, detail),
     }
+}
+
+/// How long one command may spend judging what is inside the folders it adds (every program and
+/// DLL's permissions); past it, what is left is not judged (`not_checked`, detail `deadline`), so
+/// the plan is not ready.
+const JUDGE_BUDGET: Duration = Duration::from_secs(90);
+
+thread_local! {
+    /// When the command that runs on this thread must stop judging (`execute` sets it).
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// This command's deadline for judging folders (`JUDGE_BUDGET` from when it began).
+fn command_deadline() -> std::time::Instant {
+    DEADLINE.with(|d| d.get()).unwrap_or_else(|| std::time::Instant::now() + JUDGE_BUDGET)
+}
+
+/// The file `name` in the held folder opened as itself for its owner, DACL, attributes and
+/// identity only (READ_CONTROL | FILE_READ_ATTRIBUTES: no data access, so no antivirus scan of
+/// its contents), relative to the folder's handle with no reparse point followed (the guard's
+/// `open_at` asks for read access, which is more than this needs). The guard's `stat_at` first
+/// says what it is: a link is `link`, a folder or anything not a plain file `not_a_file`; the
+/// handle is then proved to be that same file (its identity) and still a plain file.
+fn open_for_security(folder: &guard::Held, name: &OsStr) -> Result<std::fs::File, &'static str> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile};
+    use windows_sys::Win32::Foundation::{HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    let e = match guard::stat_at(folder, name) {
+        Ok(e) => e,
+        Err(guard::AtError::Missing) => return Err("missing"),
+        Err(guard::AtError::Link) => return Err("link"),
+        Err(_) => return Err("not_checked"),
+    };
+    if e.is_link() {
+        return Err("link");
+    }
+    if !e.is_plain_file() {
+        return Err("not_a_file");
+    }
+    let units: Vec<u16> = wide::of_os(name);
+    let len = (units.len() * 2) as u16;
+    let us = UNICODE_STRING { Length: len, MaximumLength: len, Buffer: units.as_ptr() as *mut u16 };
+    // The held folder's handle as the root, its child by name; 0x1000 (OBJ_DONT_REPARSE): no
+    // reparse point is followed while the name is parsed.
+    let oa = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: folder.as_raw_handle(), ObjectName: &us, Attributes: OBJ_CASE_INSENSITIVE | 0x1000, SecurityDescriptor: std::ptr::null(), SecurityQualityOfService: std::ptr::null() };
+    let mut h: HANDLE = std::ptr::null_mut();
+    // SAFETY: plain data, filled by the call.
+    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: the name and attributes live across the call; the handle is owned by the File below.
+    let status = unsafe { NtCreateFile(&mut h, READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &mut io, std::ptr::null(), 0, 7, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, std::ptr::null(), 0) };
+    if status < 0 || h.is_null() {
+        return Err("not_checked");
+    }
+    // SAFETY: a handle this call opened, owned (and closed) by the File from here on.
+    let file = unsafe { std::fs::File::from_raw_handle(h as _) };
+    let attrs = file.metadata().map(|m| std::os::windows::fs::MetadataExt::file_attributes(&m)).unwrap_or(0x400);
+    // Reparse point, folder, offline, recall on open, recall on data access: not the plain file
+    // looked at.
+    if attrs & (0x400 | 0x10 | 0x1000 | 0x40000 | 0x40_0000) != 0 || handle_id(&file).map(|i| i.1) != Some(e.id) {
+        return Err("changed");
+    }
+    Ok(file)
 }
 
 /// What is inside a folder to be added to PATH, judged (PATHW-N-3): no link (a file or a folder
@@ -3484,7 +3565,7 @@ pub fn judge_folder(c: &Checked) -> Folder {
 /// through a link), owned and writable only by this account, SYSTEM, Administrators or
 /// TrustedInstaller (a program another account may rewrite is the same as one it planted). The
 /// names of what is not a folder, or the reason and Windows' words (or the program's name).
-pub fn judge_inside(held: &guard::Held, listing: &guard::Listing) -> Result<Vec<W>, (&'static str, Option<String>)> {
+pub fn judge_inside(held: &guard::Held, listing: &guard::Listing, deadline: std::time::Instant) -> Result<Vec<W>, (&'static str, Option<String>)> {
     if listing.entries.iter().any(|e| e.is_link()) {
         return Err(("link_inside", None));
     }
@@ -3496,11 +3577,14 @@ pub fn judge_inside(held: &guard::Held, listing: &guard::Listing) -> Result<Vec<
     }
     let me = env::sys::user_sid();
     for name in programs {
-        let file = match guard::open_at(held, &wide::os(name)) {
+        if std::time::Instant::now() >= deadline {
+            return Err(("not_checked", Some("deadline".into())));
+        }
+        let file = match open_for_security(held, &wide::os(name)) {
             Ok(f) => f,
-            Err(guard::ReadRefusal::Missing) => continue,
-            Err(guard::ReadRefusal::Link) => return Err(("link_inside", None)),
-            Err(e) => return Err(("not_checked", Some(e.word().to_string()))),
+            Err("missing") => continue,
+            Err("link") => return Err(("link_inside", None)),
+            Err(why) => return Err(("not_checked", Some(why.to_string()))),
         };
         let (owner, dacl) = security_of(&file).map_err(|c| ("not_checked", Some(crate::host::code_words(c))))?;
         match writers(owner.as_deref(), dacl.as_deref(), &me, BAD_ON_FILE, 0) {
@@ -3512,22 +3596,35 @@ pub fn judge_inside(held: &guard::Held, listing: &guard::Listing) -> Result<Vec<
     Ok(files)
 }
 
-/// The most program files of one folder judged one by one; a folder with more is not judged
-/// (`too_many_programs`).
+/// The most program files and DLLs of one folder judged one by one (together); a folder with
+/// more is not judged (`too_many_programs`).
 const PROGRAMS_MAX: usize = 2000;
 
-/// The extensions of files a shell may run by name, for the folder judge: Windows' default
-/// PATHEXT, `.PS1`, and whatever this process's PATHEXT adds.
+/// The extensions of files judged one by one inside a folder added to PATH: what a shell may run
+/// by name (Windows' default PATHEXT, `.PS1`, and what this process's PATHEXT and the registry's
+/// Machine and User PATHEXT add) and `.DLL` (any program that finds a DLL through PATH loads it).
 fn program_exts() -> Vec<W> {
-    let mut v: Vec<W> = crate::resolve::pathext_list(&w(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PS1;.CPL;.SCR;.PIF"));
-    if let Some(p) = std::env::var_os("PATHEXT") {
-        for e in crate::resolve::pathext_list(&wide::of_os(&p)) {
+    let mut v: Vec<W> = crate::resolve::pathext_list(&w(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PS1;.CPL;.SCR;.PIF;.DLL"));
+    let mut more: Vec<W> = std::env::var_os("PATHEXT").map(|p| wide::of_os(&p)).into_iter().collect();
+    let user = env::sys::read_value(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, &route().key, "PATHEXT", false);
+    for r in [env::sys::read(Hive::Machine, "PATHEXT"), user] {
+        if let Read::Value(x) = r {
+            more.push(x.raw);
+        }
+    }
+    add_exts(&mut v, &more);
+    v
+}
+
+/// The extensions of each PATHEXT-like value in `more` added to `v`, each once.
+fn add_exts(v: &mut Vec<W>, more: &[W]) {
+    for raw in more {
+        for e in crate::resolve::pathext_list(raw) {
             if !v.iter().any(|x| wide::eq_ic(x, &e)) {
                 v.push(e);
             }
         }
     }
-    v
 }
 
 /// What is in Windows' own folders (System32, the Windows folder, its System), each walked and
