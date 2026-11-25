@@ -6,11 +6,19 @@
 //! `journal.json.broken-<yyyyMMdd-HHmmss>`, never over an older one (`open`, RL2-4).
 //!
 //! Undo writes an entry's old value back only while the value is still what the entry wrote.
+//!
+//! The window and VibePath-cli.exe may both write the file (F17): the store takes the journal's
+//! lock across processes around every write (`open`: a `locked` store), a new entry's id is chosen
+//! under it from the file as it is then (`add`, `add_new`), and a pending entry names the program
+//! making its change (`owner`), so nobody else settles it while that program runs.
 
 use crate::env::{self, Hive, Kind};
 use crate::wide::{self, W};
+pub use crate::store_lock::Owner;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The most entries kept per PC and user (the oldest go; the original .reg files stay).
 pub const KEEP: usize = 200;
@@ -71,6 +79,11 @@ pub struct Entry {
     /// done. An Undo names it; the helper trusts its record, not this file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<String>,
+    /// While pending: the program making the change (pid and start, F26), so nobody else settles
+    /// it while that program runs. None once it has an outcome, and in entries from before it was
+    /// kept; never written when None, so other entries keep their old shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
 }
 
 impl Entry {
@@ -114,15 +127,51 @@ impl Journal {
             v.drain(..n);
         }
     }
+
+    /// A new entry under `key`, its id chosen from the entries there now (`next_id`: past every
+    /// id the key has, at least `now_ms`): the id. Called on the file as read under the journal's
+    /// lock (F17), so another program's entry of the same millisecond keeps its own id.
+    pub fn add(&mut self, key: &str, e: Entry, now_ms: u64) -> u64 {
+        let id = next_id(&self.of(key), now_ms);
+        self.put(key, Entry { id, ..e });
+        id
+    }
+
+    /// A pending entry replaced by its settled form (`settled`, same id), only while THIS journal
+    /// (the file as read just now, under the journal's lock) still holds it pending and its writer
+    /// is gone (`gone` on its owner; an entry without one was written before owners were kept):
+    /// an entry another program is still working on, or one it finished meanwhile, is never
+    /// written over, and one no longer there is not put back (F17). True when replaced. (The
+    /// window settles nothing today; a companion's undo or recover of a pending entry will.)
+    pub fn settle_orphan(&mut self, key: &str, settled: Entry, gone: &dyn Fn(&Owner) -> bool) -> bool {
+        match self.pcs.get_mut(key).and_then(|v| v.iter_mut().find(|x| x.id == settled.id)) {
+            Some(x) if x.state == "pending" && x.owner.as_ref().is_none_or(gone) => {
+                *x = Entry { owner: None, ..settled };
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The window's change that adds `e` under `key` (`Journal::add`) when it is written: the id is
+/// chosen then, under the journal's lock, from the file as it is at that moment, and is in the
+/// returned cell once the change is in the file (a `save` that failed took the change back).
+pub fn add_new(key: &str, e: Entry, now_ms: u64) -> (crate::prefs::Change<Journal>, Arc<AtomicU64>) {
+    let chosen = Arc::new(AtomicU64::new(0));
+    let (k, c) = (key.to_string(), chosen.clone());
+    let change: crate::prefs::Change<Journal> = Arc::new(move |j: &mut Journal| c.store(j.add(&k, e.clone(), now_ms), Ordering::SeqCst));
+    (change, chosen)
 }
 
 pub type Store = crate::prefs::Store<Journal>;
 
 /// The journal's store at `path`: a garbled file is kept as `journal.json.broken-<yyyyMMdd-HHmmss>`
 /// (local time; `-2`, `-3`… in the same second), never over an older copy (RL2-4): each holds
-/// the before-values of the changes it kept.
+/// the before-values of the changes it kept. Every write under the journal's lock (`locked`):
+/// VibePath-cli.exe may write the file too (F17).
 pub fn open(path: std::path::PathBuf) -> Store {
-    Store::new(path).stamped(crate::host::file_stamp_now)
+    Store::new(path).stamped(crate::host::file_stamp_now).locked()
 }
 
 pub fn key(machine_guid: &str, sid: &str) -> String {

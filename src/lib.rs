@@ -36,6 +36,9 @@ pub mod regfile;
 pub mod report;
 pub mod resolve;
 pub mod stale;
+/// The journal's lock across processes (F17), shared byte for byte with the other apps whose
+/// window and companion share a journal.
+pub mod store_lock;
 pub mod system;
 pub mod text;
 pub mod wide;

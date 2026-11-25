@@ -775,7 +775,10 @@ impl App {
         let journal = self.journal.clone();
         let (tx, rx) = channel::<()>();
         std::thread::spawn(move || {
-            journal.flush();
+            // The journal before prefs (a prefs file on a share that hangs must not keep it from
+            // being written), its lock waited for only briefly so a companion holding it cannot
+            // use up the two seconds (LOCK-N-4).
+            journal.flush_at_exit();
             if let Some(store) = store {
                 store.flush();
             }
@@ -1970,12 +1973,12 @@ impl App {
     fn load_journal(&self) {
         let store = self.journal.clone();
         let key = self.jkey.clone();
-        let memory = store.in_memory();
         self.bg(move |send| {
             // An entry still waiting (its save failed) is tried again first.
             store.flush();
             let j = store.load();
-            let blind = !memory && std::fs::read(store.path()).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+            // A companion's rename is not "cannot be read now" (LOCK-N-5); a memory store: never.
+            let blind = store.unreadable_now();
             let note = if store.broken() && store.kept_aside().is_some() {
                 format!("journal.json could not be read: it is kept as {}, and this window's entries are saved in its place.", kept_name(&store))
             } else if store.broken() {
@@ -3402,12 +3405,15 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
             return Applied::NotDone { hive, why: format!("the copy of the original {} PATH ({name}) could not be saved ({why}), so nothing was changed.", hive.word()), state: "refused" };
         }
     }
-    // 2. The journal entry, pending.
-    let existing = store.load().of(jkey);
-    let id = journal::next_id(&existing, sys.now_ms());
+    // 2. The journal entry, pending. The file is read first as before (a garbled one is noted for
+    // the window); the id is chosen when the entry is written, under the journal's lock, from the
+    // file as it is then (F17: an entry VibePath-cli.exe added the same millisecond keeps its own
+    // id), and the entry names this window as its owner while it is pending.
+    store.load();
+    let id_floor = sys.now_ms();
     // Undo of a change that made User PATH removes the value: no value after.
     let after = (!job.delete).then(|| journal::Value::of(&env::Value { kind: job.kind, raw: job.new.clone() }));
-    let entry = Entry { id, at: (sys.now_ms() / 1000) as i64, hive: journal::hive_key(hive).into(), before: job.expected.as_ref().map(journal::Value::of), after, state: "pending".into(), note: job.note.clone(), undoes: job.undoes, record: None };
+    let pending = Entry { id: 0, at: (sys.now_ms() / 1000) as i64, hive: journal::hive_key(hive).into(), before: job.expected.as_ref().map(journal::Value::of), after, state: "pending".into(), note: job.note.clone(), undoes: job.undoes, record: None, owner: journal::Owner::me() };
     let key = jkey.to_string();
     let change = |e: Entry| -> crate::prefs::Change<journal::Journal> {
         let k = key.clone();
@@ -3415,9 +3421,13 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
     };
     // An outcome that is not the change's Undo: written when it can be (it waits otherwise).
     let put = |e: Entry| store.change(change(e));
-    if let Err(why) = store.save(change(entry.clone())) {
+    let (first, chosen) = journal::add_new(&key, pending.clone(), id_floor);
+    if let Err(why) = store.save(first) {
         return Applied::NotDone { hive, why: journal_unsaved(&why, "so nothing was changed"), state: "refused" };
     }
+    let id = chosen.load(std::sync::atomic::Ordering::SeqCst);
+    // Its outcomes carry no owner (only a pending entry has one).
+    let entry = Entry { id, owner: None, ..pending };
     // 4-5. Write, read back.
     let finish = |state: &str, note: String| {
         let mut e = entry.clone();

@@ -9,6 +9,15 @@
 //! unwritten changes onto what it read, so another instance's prefs stay, even when this window
 //! started on defaults because the file could not be read then (R2-TRACE-1, R2-SCAN-1). Writes
 //! happen off the UI thread, whole or not at all.
+//!
+//! A `locked` store (journal.json: the window and VibePath-cli.exe may both write it, F17) takes
+//! the journal's lock across processes (`crate::store_lock`) around every read-change-write, so
+//! a companion's write and this window's never interleave and a change chosen from the file (a
+//! new entry's id) is chosen from the file as it is then. Lock held by another for the whole
+//! wait: nothing is written; `save` answers why (its change taken back), other changes wait, as
+//! for a file that cannot be read now. No lock can be made there (a share, a folder the guard
+//! refuses): the window writes as it always did. A companion writes such a file only through
+//! `store_lock::update_locked`, never through this store.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -46,6 +55,8 @@ pub struct Store<T> {
     /// How many keeps have set `kept`, counted under its lock: a `load` that read a garble
     /// clears the name only when no keep came after its read (RI3-4).
     keeps: Arc<AtomicU64>,
+    /// `locked`: every write takes the journal's lock across processes first.
+    locked: bool,
 }
 
 impl<T> Clone for Store<T> {
@@ -63,9 +74,14 @@ impl<T> Clone for Store<T> {
             stamp: self.stamp,
             kept: self.kept.clone(),
             keeps: self.keeps.clone(),
+            locked: self.locked,
         }
     }
 }
+
+/// Why a `locked` store's write did not happen while another program held the journal's lock for
+/// the whole wait (`save` answers it; the window says "journal.json could not be saved (…)").
+pub const BUSY: &str = "it was busy";
 
 /// A lock that a panic elsewhere does not turn into a second one (the test rigs flush in Drop).
 fn lock<X>(m: &Mutex<X>) -> MutexGuard<'_, X> {
@@ -148,7 +164,14 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             stamp: None,
             kept: Default::default(),
             keeps: Default::default(),
+            locked: false,
         }
+    }
+
+    /// A file another process writes too (journal.json, F17): every write of this store takes the
+    /// journal's lock across processes first (`store_lock::for_window`).
+    pub fn locked(self) -> Store<T> {
+        Store { locked: true, ..self }
     }
 
     /// Each garbled file kept under its own name, never over an older one (RL2-4):
@@ -208,7 +231,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         }
         // Before the read: a keep counted after this kept what this read may have seen.
         let keeps = self.keeps.load(Ordering::SeqCst);
-        let v = match std::fs::read(&self.path) {
+        let v = match self.read_now() {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
                 self.broken.store(true, Ordering::Relaxed);
                 self.noted.store(true, Ordering::SeqCst);
@@ -226,6 +249,29 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         };
         *lock(&self.own) = v.clone();
         v
+    }
+
+    /// The file's bytes, read without the lock. A companion puts a `locked` store's file in place
+    /// through a handle that keeps the new file to itself for a moment after the rename, so a
+    /// sharing violation there is read again after short pauses (about 100 ms in all) before it
+    /// counts as "cannot be read now"; any other store reads once, as always.
+    fn read_now(&self) -> std::io::Result<Vec<u8>> {
+        let mut pauses = [2u64, 4, 8, 16, 30, 40].into_iter();
+        loop {
+            match std::fs::read(&self.path) {
+                Err(e) if self.locked && e.raw_os_error() == Some(32) => match pauses.next() {
+                    Some(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                    None => return Err(e),
+                },
+                r => return r,
+            }
+        }
+    }
+
+    /// Whether the file is there but cannot be read right now, with `read_now`'s retry (a
+    /// companion's rename is not "cannot be read", LOCK-N-5). A memory store has no file: never.
+    pub fn unreadable_now(&self) -> bool {
+        !self.memory && matches!(self.read_now(), Err(e) if e.kind() != std::io::ErrorKind::NotFound)
     }
 
     /// `load` found the file garbled (the window tells the user).
@@ -254,7 +300,15 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     /// own prefs with the changes.
     pub fn flush(&self) {
         let _w = lock(&self.write);
-        let _ = self.write_changes();
+        let _ = self.write_changes(crate::store_lock::WINDOW_WAIT);
+    }
+
+    /// `flush` at exit: a `locked` store waits for the journal's lock at most
+    /// `store_lock::EXIT_WAIT`, so the exit's two seconds still hold the other files' writes
+    /// (LOCK-N-4).
+    pub fn flush_at_exit(&self) {
+        let _w = lock(&self.write);
+        let _ = self.write_changes(crate::store_lock::EXIT_WAIT);
     }
 
     /// One change that must be in the file before the caller goes on (the journal's record of a
@@ -264,15 +318,16 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     pub fn save(&self, f: Change<T>) -> Result<(), String> {
         let _w = lock(&self.write);
         lock(&self.changes).push(f.clone());
-        let r = self.write_changes();
+        let r = self.write_changes(crate::store_lock::WINDOW_WAIT);
         if r.is_err() {
             lock(&self.changes).retain(|c| !Arc::ptr_eq(c, &f));
         }
         r
     }
 
-    /// `flush` under the write lock: Ok once nothing of this window's waits.
-    fn write_changes(&self) -> Result<(), String> {
+    /// `flush` under the write lock (the journal's lock waited for at most `wait`): Ok once
+    /// nothing of this window's waits.
+    fn write_changes(&self, wait: std::time::Duration) -> Result<(), String> {
         let n = lock(&self.changes).len();
         if n == 0 {
             return Ok(());
@@ -285,6 +340,9 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             }
             return Ok(());
         }
+        // Held until this returns: the read below, the changes and the write are one step for
+        // every other writer of the file.
+        let _held = if self.locked { crate::store_lock::for_window_within(&self.path, wait).map_err(|_| BUSY.to_string())? } else { None };
         let base = match std::fs::read(&self.path) {
             Ok(b) => match serde_json::from_slice::<T>(&b) {
                 Ok(v) => Ok(v),
