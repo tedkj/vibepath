@@ -119,12 +119,7 @@ impl System for Real {
         env::sys::write_path(Hive::User, raw, kind)
     }
     fn delete_user_path(&self) -> Result<(), u32> {
-        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW};
-        let k = crate::wide::z(&crate::wide::w("Environment"));
-        let n = crate::wide::z(&crate::wide::w("Path"));
-        // SAFETY: NUL-terminated names.
-        let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr()) };
-        if r == 0 || r == 2 { Ok(()) } else { Err(r) }
+        env::sys::delete_path_in(Hive::User, env::sys::subkey(Hive::User))
     }
     fn path_holds_more(&self, hive: Hive) -> bool {
         env::sys::holds_more(hive)

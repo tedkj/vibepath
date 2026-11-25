@@ -321,7 +321,13 @@ pub mod sys {
     /// Whether a hive's Path holds text after its first NUL (FED2: `read` shows it up to there).
     /// False when it cannot be read (the read itself says so).
     pub fn holds_more(h: Hive) -> bool {
-        matches!(read_units(hkey(h), subkey(h), "Path", false), Ok((_, u)) if text_after_nul(&u))
+        holds_more_in(h, subkey(h))
+    }
+
+    /// `holds_more` of the `Path` value in `key` of the hive's root (VibePath-cli.exe's User PATH,
+    /// which a dev-hooks build may keep in a scratch stand-in key).
+    pub fn holds_more_in(h: Hive, key: &str) -> bool {
+        matches!(read_units(hkey(h), key, "Path", false), Ok((_, u)) if text_after_nul(&u))
     }
 
     /// A value's type and every unit it holds (its NULs too), or the `Read` that says why not.
@@ -369,15 +375,24 @@ pub mod sys {
     /// User hive from the app; the Machine hive only from the elevated helper. The Win32 code on
     /// failure.
     pub fn write_path(h: Hive, raw: &[u16], kind: Kind) -> Result<(), u32> {
+        write_path_in(h, subkey(h), raw, kind)
+    }
+
+    /// `write_path` into the `Path` value of `subkey` of the hive's root, which must be there
+    /// already (it is opened, never made). The window's User PATH write and VibePath-cli.exe's are
+    /// this one function (the command line hands it the User hive's `Environment`; a dev-hooks
+    /// build's scratch stand-in key only in live checks).
+    pub fn write_path_in(h: Hive, subkey: &str, raw: &[u16], kind: Kind) -> Result<(), u32> {
+        let root = hkey(h);
         let ty = match kind {
             Kind::Sz => REG_SZ,
             Kind::ExpandSz => REG_EXPAND_SZ,
             Kind::Other(_) => return Err(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER),
         };
-        let k = crate::wide::z(&w(subkey(h)));
+        let k = crate::wide::z(&w(subkey));
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: a NUL-terminated subkey; the key is closed below.
-        let r = unsafe { RegOpenKeyExW(hkey(h), k.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+        let r = unsafe { RegOpenKeyExW(root, k.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
         if r != 0 {
             return Err(r);
         }
@@ -387,6 +402,17 @@ pub mod sys {
         let r = unsafe { RegSetValueExW(key, name.as_ptr(), 0, ty, data.as_ptr().cast(), (data.len() * 2) as u32) };
         unsafe { RegCloseKey(key) };
         if r != 0 { Err(r) } else { Ok(()) }
+    }
+
+    /// Remove the `Path` value of `subkey` of the hive's root (Undo of a change that made User
+    /// PATH): Ok when it is gone or was not there. The window's User PATH removal and
+    /// VibePath-cli.exe's.
+    pub fn delete_path_in(h: Hive, subkey: &str) -> Result<(), u32> {
+        let k = crate::wide::z(&w(subkey));
+        let n = crate::wide::z(&w("Path"));
+        // SAFETY: a predefined root and NUL-terminated names.
+        let r = unsafe { RegDeleteKeyValueW(hkey(h), k.as_ptr(), n.as_ptr()) };
+        if r == 0 || r == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(r) }
     }
 
     /// This PC's MachineGuid (64-bit view), "" when it cannot be read.

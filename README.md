@@ -51,14 +51,38 @@ advice.
 | `which <command> [--context new\|self\|<pid>] [--started <time>] [--shell cmd\|pwsh\|powershell\|program\|run] [--details] [--private]` | What the name would run in each shell, and why: every match in each shell's order, the winner, what shadows the rest; from a new window's PATH, this command line's own (its caller's shell), or a running program's |
 | `path [--limit N] [--private]` | Machine PATH and User PATH as stored, each entry as stored and expanded with what it is (there, missing, duplicate, the same folder as an earlier one, relative, on another machine...) and what is wrong with it, PATHEXT, and the PATH a program started now gets |
 | `stale [--limit N] [--private]` | Which of your running programs started with an older PATH, and which programs to restart |
-| `history [--limit N] [--values] [--private]` | The PATH changes made in VibePath's window, newest first, read only from its journal |
+| `plan user [--add <folder>]... [--remove <entry>]... [--move <entry>]... [--first \| --before <entry> \| --after <entry>] [--clean] [--tidy] [--restore <id>]` | Works out a change to your User PATH (the window's editor and Preview) and saves it as a plan; changes nothing |
+| `plan machine ...` | The same for Machine PATH, shown only: changing it needs administrator rights (the window) |
+| `apply <plan id>` | Makes a plan so (the window's Apply), once, only while User PATH is still exactly the value the plan was made from |
+| `undo <id>` | Goes back from a change in the journal, the window's or the command line's (the window's Undo) |
+| `history [--limit N] [--values] [--private]` | The PATH changes made with VibePath, newest first, read only from its journal: who made each, whether it can be undone now |
 | `broadcast` | Tells running programs the environment changed (`WM_SETTINGCHANGE`), at most once in 30 seconds |
 | `help`, `version` | Every command, option, default, example and result field; the app, its version, the contract version (2) and `elevated` |
 
 It never runs the command it is asked about, nor any match, nor any other program: what would run
 is worked out from PATH, PATHEXT, App Paths, the shells' own commands and App Execution Aliases,
-by looking at the registry and this PC's disks. It never changes PATH (Preview, Apply and Undo are
-in the window for now) or any setting, and never changes the window's journal.
+by looking at the registry and this PC's disks. Of the registry it writes only your User PATH
+(`HKCU\Environment`, the value `Path`), through the same write as the window's Apply, and only as
+plan then apply (or undo): never Machine PATH and never another setting.
+
+PATH is a search path: a folder added to it decides which program runs when you type a name, in
+every program started afterwards. So `plan --add` takes a folder only when it is written out in
+full on a drive (no variables, nothing relative), is there now on a fixed disk of this PC, is
+reached without a symbolic link, is not under a Temp or Downloads folder, cannot be written,
+deleted or taken over by any other account (neither it nor a folder above it), and holds no link,
+no program another account may rewrite and no program named as one of Windows' own commands.
+Anything else makes the plan not ready, and `apply` refuses it (`needs_window`): a folder other
+accounts can write (a folder made under a drive's root usually is) is not added by the command
+line; the window can add it. `--restore` and `undo` judge every folder they would put back the
+same way. Each row also says which program names would run from another folder
+(`shadows_path`). A plan holds the exact value it was made
+from and the exact value it writes; `apply` reads User PATH again and refuses (`changed`) unless it
+is byte for byte that value, judges every folder again and requires the very folder it judged,
+keeps the registry type (`REG_SZ` stays `REG_SZ`) and never expands a variable. Every change is in
+the journal before it is made, as the window's are: a change killed half way is settled by the
+next `apply` or `undo` by what User PATH holds, and `undo` goes back from the window's changes as
+the window's Undo goes back from the command line's. After a change it sends the message that the
+environment changed, within `broadcast`'s 30-second cool-down.
 
 It contacts no other machine itself. A PATH entry, current folder or App Paths target on a share,
 on a mapped network drive (or any drive that is not one of this PC's own disks), behind a symbolic
@@ -145,8 +169,9 @@ A real run, trimmed where it says `...` (the profile folder's name shown as `me`
 ```
 
 It never opens a window, a dialog or a UAC prompt, never asks for administrator rights and never
-changes the window's settings; `broadcast` keeps only its own cool-down stamp in VibePath's data
-folder. `VibePath.exe` itself still takes no options of the command line's.
+changes the window's settings; beside the journal it keeps only its own files (plans, their marks,
+the cool-down stamp) in VibePath's data folder. `VibePath.exe` itself still takes no options of
+the command line's.
 
 ## Download
 

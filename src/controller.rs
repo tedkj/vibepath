@@ -3301,8 +3301,9 @@ pub struct ApplyJob {
 /// (FED2, RVD5): another registry type (shown up to its first NUL), or text hidden after its first
 /// NUL (`hidden`). The Preview says it with Apply off; `apply_job` refuses with it. The way back
 /// is what reads PATH again from where the words are shown (review RVD3-4): opening the Preview
-/// again from the editor, or Undo again on the History tab (`undo`).
-fn partial_value(hive: Hive, kind: Kind, hidden: bool, undo: bool) -> Option<String> {
+/// again from the editor, or Undo again on the History tab (`undo`). VibePath-cli.exe's plan,
+/// apply and undo refuse by this same rule (its code `partial_value`; the words are the window's).
+pub fn partial_value(hive: Hive, kind: Kind, hidden: bool, undo: bool) -> Option<String> {
     let again = if undo { "press Undo again" } else { "open Preview again" };
     match kind {
         Kind::Other(t) => Some(format!("{} PATH can't be changed here. It has registry type {t}, not text, so VibePath shows only its first part, and writing would replace the whole value with that part. Recreate it as REG_EXPAND_SZ in regedit first, then {again}.", hive.word())),

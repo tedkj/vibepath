@@ -18,8 +18,8 @@ name = "vibepath"
 path = "src/main.rs"
 
 # VibePath-cli.exe, the command line for scripts and AI agents: a console program beside the
-# window's exe that only reads PATH and resolves names, and never runs what it finds
-# (src/companion.rs). tests/pe.rs checks it is the one other bin.
+# window's exe that reads PATH and resolves names, changes User PATH as plan, apply and undo, and
+# never runs what it finds (src/companion.rs). tests/pe.rs checks it is the one other bin.
 [[bin]]
 name = "vibepath-cli"
 path = "src/bin/vibepath-cli.rs"
