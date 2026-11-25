@@ -21,7 +21,10 @@
 //! Waiting is bounded (`take`'s `wait`: `WINDOW_WAIT` for the window, `COMPANION_WAIT` for a
 //! companion), then `Busy` (or `Stuck`: a lock file in the way that nobody holds as a lock,
 //! answered as busy too): the caller writes nothing and says so; nobody waits for good, and
-//! nobody writes without the lock over a passing state. Readers
+//! nobody writes without the lock over a passing state. A hard link someone planted at the lock's
+//! name would stop the window for good: the window alone deletes that name when it is a writable
+//! file with other names that nobody holds (`clear_planted`), and refuses with its own words when
+//! it is read-only (`Blocked::NotOurs`); a companion never touches it. Readers
 //! take no lock: every writer replaces the file whole (a rename), so a reader meets the old file
 //! or the new one, never a torn one.
 //!
@@ -50,9 +53,15 @@ pub const WINDOW_WAIT: Duration = Duration::from_secs(2);
 /// How long a companion waits (no one's window waits on it; its caller can ask again).
 pub const COMPANION_WAIT: Duration = Duration::from_secs(5);
 
-/// The lock stayed taken for the whole wait: nothing was written.
+/// Why the window holds no lock and writes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Busy;
+pub enum Blocked {
+    /// Held by another writer, or stuck, for the whole wait.
+    Busy,
+    /// A read-only file with other names (a hard link someone planted) sits at the lock's name:
+    /// never touched; the window says the file is not the app's and should be removed.
+    NotOurs,
+}
 
 /// Why `take` holds nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,9 +70,13 @@ pub enum NotTaken {
     Busy,
     /// The lock file was in the way for the whole wait without anyone holding it as a lock: a
     /// lock file being deleted that another program still has open (antivirus, the indexer,
-    /// Explorer looking at its attributes), or a hard link planted at its name. Never a reason to
-    /// write without the lock: the window answers it as `Busy`, so does a companion.
+    /// Explorer looking at its attributes), a file there someone holds, or (for a companion) a
+    /// hard link planted at its name. Never a reason to write without the lock: the window
+    /// answers it as `Blocked::Busy`, a companion as `Refused::Busy`.
     Stuck,
+    /// The window's take only: a read-only file with other names at the lock's name (never
+    /// touched; `Blocked::NotOurs`).
+    NotOurs,
     /// No lock can be made there, and that lasts, with the guard's word: the folder refused by
     /// the guard (`link`, `network`, ...), a folder at the lock's name (`not_a_file`), a folder
     /// this account cannot make a file in or a write-protected medium (`io`).
@@ -96,15 +109,26 @@ const NOT_MADE: u32 = 3;
 /// sees the file with no name left (a link count of 0, which the guard answers `Link`). Such
 /// odd answers are waited out like a holder; when the wait ends on one it is `Stuck`, never
 /// `Unavailable`, so nobody writes without the lock over a passing state. A denial while no file
-/// of that name is there is the folder refusing the create: `Unavailable` at once.
+/// of that name is there is the folder refusing the create: `Unavailable` at once. A companion's
+/// take: it never touches what is at the lock's name.
 pub fn take(dir: &Path, name: &str, wait: Duration) -> Result<Held, NotTaken> {
+    take_as(dir, name, wait, false)
+}
+
+/// Hard links the window clears in one take (a fresh plant after each is a wait).
+const CLEARS: u32 = 3;
+
+/// `take`; for the `window`, a hard link planted at the lock's name (the guard answers `Link`) is
+/// looked at too (`clear_planted`): a writable one loses that name, a read-only one is
+/// `NotOurs`, anything else (a lock file being deleted, a file someone holds) is waited out.
+fn take_as(dir: &Path, name: &str, wait: Duration, window: bool) -> Result<Held, NotTaken> {
     let end = Instant::now() + wait;
     let folder = guard::own_folder(dir, &[], true).map_err(|r| NotTaken::Unavailable(r.word()))?;
     let lock = format!("{name}.lock");
     let mut pause = Duration::from_millis(1);
     // `odd`: the last answer was a lock file in the way (set by every answer that waits).
     let mut odd: bool;
-    let mut not_made = 0;
+    let (mut not_made, mut cleared) = (0, 0);
     loop {
         match folder.lock(&lock) {
             Ok(l) => return Ok(Held { _lock: l, folder }),
@@ -121,6 +145,14 @@ pub fn take(dir: &Path, name: &str, wait: Duration) -> Result<Held, NotTaken> {
                 }
                 (odd, not_made) = (true, 0);
             }
+            Err(guard::AtError::Link) if window && cleared < CLEARS => match clear_planted(&folder, &lock) {
+                Planted::Cleared => {
+                    cleared += 1;
+                    continue;
+                }
+                Planted::NotOurs => return Err(NotTaken::NotOurs),
+                Planted::Wait => (odd, not_made) = (true, 0),
+            },
             Err(guard::AtError::Link) => (odd, not_made) = (true, 0),
             Err(e) => return Err(NotTaken::Unavailable(e.word())),
         }
@@ -139,7 +171,7 @@ pub const EXIT_WAIT: Duration = Duration::from_millis(300);
 
 /// The window's lock for a write of the journal at `path` (a store marked `locked`), waited for
 /// at most `WINDOW_WAIT` (`for_window_within`).
-pub fn for_window(path: &Path) -> Result<Option<Held>, Busy> {
+pub fn for_window(path: &Path) -> Result<Option<Held>, Blocked> {
     for_window_within(path, WINDOW_WAIT)
 }
 
@@ -147,16 +179,92 @@ pub fn for_window(path: &Path) -> Result<Option<Held>, Busy> {
 /// there and that lasts (a share, a folder the guard refuses, a folder this account cannot write,
 /// a read-only medium): the window writes as it always did (the write itself fails where the
 /// folder cannot be written), and a companion refuses to write there (`update_locked`).
-/// Err(Busy): held by another writer, or stuck, for the whole wait: the window writes nothing.
-pub fn for_window_within(path: &Path, wait: Duration) -> Result<Option<Held>, Busy> {
+/// Err(Busy): held by another writer, or stuck, for the whole wait; Err(NotOurs): a read-only
+/// hard link planted at the lock's name: in both the window writes nothing. A writable hard link
+/// planted there (2 or more names, held by nobody) loses that name first (`clear_planted`): the
+/// window's own lock name, cleared so its journal does not stop for good.
+pub fn for_window_within(path: &Path, wait: Duration) -> Result<Option<Held>, Blocked> {
     let (Some(dir), Some(name)) = (path.parent().filter(|d| !d.as_os_str().is_empty()), path.file_name().and_then(|n| n.to_str())) else {
         return Ok(None);
     };
-    match take(dir, name, wait) {
+    match take_as(dir, name, wait, true) {
         Ok(h) => Ok(Some(h)),
-        Err(NotTaken::Busy | NotTaken::Stuck) => Err(Busy),
+        Err(NotTaken::Busy | NotTaken::Stuck) => Err(Blocked::Busy),
+        Err(NotTaken::NotOurs) => Err(Blocked::NotOurs),
         Err(NotTaken::Unavailable(_)) => Ok(None),
     }
+}
+
+/// What the window found at its lock's name when the guard answered `Link`.
+enum Planted {
+    /// A hard link (2 or more names), a regular writable file held by nobody: this name deleted
+    /// by its own handle (the other names keep the data).
+    Cleared,
+    /// A read-only file with other names: never touched.
+    NotOurs,
+    /// Anything else: a lock file being deleted (no name left), a file someone holds, a link of
+    /// another kind, an error: waited out as a holder is.
+    Wait,
+}
+
+/// The file at `name` in the held folder, opened as itself (relative to the folder's handle, no
+/// link followed, not a folder) for deletion with NO sharing (so a file anyone holds is not
+/// opened: `Wait`), then judged by its handle: a regular file (no reparse point, folder, offline
+/// or placeholder bit), not being deleted, with 2 or more names; read-only: `NotOurs`; else its
+/// name is deleted by that handle.
+fn clear_planted(folder: &guard::OwnFolder, name: &str) -> Planted {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_INFO, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO, FileAttributeTagInfo, FileStandardInfo, GetFileInformationByHandleEx, SYNCHRONIZE, SetFileInformationByHandle};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let len = (wide.len() * 2) as u16;
+    let us = UNICODE_STRING { Length: len, MaximumLength: len, Buffer: wide.as_ptr() as *mut u16 };
+    // The held folder's handle as the root, its child by name; 0x1000 (OBJ_DONT_REPARSE): no
+    // reparse point is followed while the name is parsed.
+    let oa = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: folder.held().as_raw_handle(), ObjectName: &us, Attributes: OBJ_CASE_INSENSITIVE | 0x1000, SecurityDescriptor: std::ptr::null(), SecurityQualityOfService: std::ptr::null() };
+    let mut h: HANDLE = std::ptr::null_mut();
+    // SAFETY: plain data, filled by the call.
+    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: the name and attributes live across the call; the handle is closed below. Share 0:
+    // refused (a sharing violation) while anyone holds the file with data or delete access.
+    let status = unsafe { NtCreateFile(&mut h, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &mut io, std::ptr::null(), 0, 0, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, std::ptr::null(), 0) };
+    if status < 0 || h.is_null() {
+        return Planted::Wait;
+    }
+    let judge = || {
+        let mut tag = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
+        // SAFETY: the open handle and a struct of the size given.
+        if unsafe { GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } == 0 {
+            return Planted::Wait;
+        }
+        // SAFETY: an all-zero FILE_STANDARD_INFO is a valid out-value.
+        let mut st: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: the open handle and a struct of the size given.
+        if unsafe { GetFileInformationByHandleEx(h, FileStandardInfo, (&mut st as *mut FILE_STANDARD_INFO).cast(), size_of::<FILE_STANDARD_INFO>() as u32) } == 0 {
+            return Planted::Wait;
+        }
+        // Reparse point 0x400, folder 0x10, offline 0x1000, recall on open 0x40000, recall on
+        // data access 0x400000: not a plain file on the disk.
+        if tag.FileAttributes & (0x400 | 0x10 | 0x1000 | 0x40000 | 0x40_0000) != 0 || st.DeletePending || st.NumberOfLinks < 2 {
+            return Planted::Wait;
+        }
+        if tag.FileAttributes & 0x1 != 0 {
+            return Planted::NotOurs;
+        }
+        let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the open handle (DELETE access) and the struct of the size given.
+        if unsafe { SetFileInformationByHandle(h, 4 /* FileDispositionInfo */, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+            return Planted::Wait;
+        }
+        Planted::Cleared
+    };
+    let out = judge();
+    // SAFETY: the handle opened above, closed once (the name goes with it when marked).
+    unsafe { CloseHandle(h) };
+    out
 }
 
 /// Who is working on a pending journal record (F26): the writing process's id and its start in
@@ -296,7 +404,8 @@ where
         return Err(Refused::Unavailable("odd_name"));
     };
     let held = take(dir, name, wait).map_err(|e| match e {
-        NotTaken::Busy | NotTaken::Stuck => Refused::Busy,
+        // A companion never touches what is at the lock's name (its take never says NotOurs).
+        NotTaken::Busy | NotTaken::Stuck | NotTaken::NotOurs => Refused::Busy,
         NotTaken::Unavailable(w) => Refused::Unavailable(w),
     })?;
     let mut value: T = match held.folder().read_capped(name, cap) {

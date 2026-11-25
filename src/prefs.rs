@@ -274,6 +274,16 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         !self.memory && matches!(self.read_now(), Err(e) if e.kind() != std::io::ErrorKind::NotFound)
     }
 
+    /// Why a `locked` store's write did not happen, in words: `BUSY`, or the lock's own name
+    /// ("journal.json.lock is not VibePath's; remove it") when a read-only hard link someone put
+    /// there sits at it (never touched).
+    fn blocked_words(&self, b: crate::store_lock::Blocked) -> String {
+        match b {
+            crate::store_lock::Blocked::Busy => BUSY.to_string(),
+            crate::store_lock::Blocked::NotOurs => format!("{}.lock is not VibePath's; remove it", self.path.file_name().unwrap_or_default().to_string_lossy()),
+        }
+    }
+
     /// `load` found the file garbled (the window tells the user).
     pub fn broken(&self) -> bool {
         self.broken.load(Ordering::Relaxed)
@@ -342,7 +352,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         }
         // Held until this returns: the read below, the changes and the write are one step for
         // every other writer of the file.
-        let _held = if self.locked { crate::store_lock::for_window_within(&self.path, wait).map_err(|_| BUSY.to_string())? } else { None };
+        let _held = if self.locked { crate::store_lock::for_window_within(&self.path, wait).map_err(|b| self.blocked_words(b))? } else { None };
         let base = match std::fs::read(&self.path) {
             Ok(b) => match serde_json::from_slice::<T>(&b) {
                 Ok(v) => Ok(v),
