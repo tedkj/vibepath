@@ -149,6 +149,70 @@ pub fn parse_hex(s: &str) -> Option<Id> {
     Some(id)
 }
 
+// ---------- Machine PATH plans bound by an elevated VibePath-cli.exe `plan` (PATHP-N-1) ----------
+
+/// The name prefix of a plan's binding (`plan-<plan id>`): never a record's name (records are named
+/// by 32 hex digits), so the records' prune leaves bindings alone.
+pub const PLAN_PREFIX: &str = "plan-";
+/// How long a binding is kept (a plan is valid 30 days).
+pub const PLAN_LIFE_S: i64 = 30 * 86_400;
+
+/// A binding's bytes: `{"kind":"plan","plan":<id>,"sha256":<hex of the plan file's bytes>,"at":<unix
+/// seconds>}`. Nothing else.
+pub fn binding_bytes(plan: &str, sha256: &str, at_s: i64) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "kind": "plan", "plan": plan, "sha256": sha256, "at": at_s })).unwrap_or_default()
+}
+
+/// Whether a binding's bytes bind this plan's file: the plan, the same SHA-256, within its life and
+/// not stamped more than a day ahead of the clock.
+pub fn binds(bytes: &[u8], plan: &str, sha256: &str, now_s: i64) -> bool {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else { return false };
+    let at = v.get("at").and_then(|a| a.as_i64()).unwrap_or(i64::MIN);
+    sha256.len() == 64 && v.get("kind").and_then(|k| k.as_str()) == Some("plan") && v.get("plan").and_then(|p| p.as_str()) == Some(plan) && v.get("sha256").and_then(|h| h.as_str()) == Some(sha256) && now_s.saturating_sub(at) <= PLAN_LIFE_S && at.saturating_sub(now_s) <= 86_400
+}
+
+/// A plan id as a binding's name takes it: digits and one dash only.
+pub fn binding_name(plan: &str) -> Option<String> {
+    (!plan.is_empty() && plan.len() <= 32 && plan.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then(|| format!("{PLAN_PREFIX}{plan}"))
+}
+
+/// Where Machine PATH plans are bound: the helper's admin-only key (`sys::Hklm`); the tests' in
+/// memory (`MemoryPlans`).
+pub trait PlanBindings {
+    /// Bind a plan (an elevated `plan`, before anything can apply it); expired bindings go.
+    fn bind_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String>;
+    /// Take (consume) a plan's binding when it binds these bytes; Err in words otherwise.
+    fn take_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String>;
+}
+
+/// Bindings in memory (the tests').
+#[derive(Default)]
+pub struct MemoryPlans(pub std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
+
+impl PlanBindings for MemoryPlans {
+    fn bind_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String> {
+        let name = binding_name(plan).ok_or("not a plan id")?;
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if m.contains_key(&name) {
+            return Err("bound already".into());
+        }
+        m.insert(name, binding_bytes(plan, sha256, now_s));
+        Ok(())
+    }
+    fn take_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String> {
+        let name = binding_name(plan).ok_or("not a plan id")?;
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match m.get(&name) {
+            Some(b) if binds(b, plan, sha256, now_s) => {
+                m.remove(&name);
+                Ok(())
+            }
+            Some(_) => Err("the plan is not the one bound".into()),
+            None => Err("no binding of this plan".into()),
+        }
+    }
+}
+
 /// Whose an ACE or owner is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who {
@@ -418,6 +482,76 @@ pub mod sys {
             match read_value(&k, &value_name(id))? {
                 None => Ok(None),
                 Some(b) => decode(&b).map(Some).ok_or_else(|| format!("HKLM\\{KEY}: the record {} is garbled", hex(id))),
+            }
+        }
+    }
+
+    /// Every binding's (name, bytes) in the key (values named `plan-...`; records are not).
+    fn bindings(k: &Key) -> Vec<(W, Vec<u8>)> {
+        let (mut count, mut max_name, mut max_data) = (0u32, 0u32, 0u32);
+        // SAFETY: counts and sizes only.
+        let r = unsafe { RegQueryInfoKeyW(k.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut count, &mut max_name, &mut max_data, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if r != 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut name = vec![0u16; max_name as usize + 1];
+        let mut data = vec![0u8; max_data as usize];
+        for i in 0..count {
+            let mut nl = name.len() as u32;
+            let mut dl = data.len() as u32;
+            let mut ty = 0u32;
+            // SAFETY: buffers of the sizes the key reported.
+            let r = unsafe { RegEnumValueW(k.0, i, name.as_mut_ptr(), &mut nl, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dl) };
+            if r != 0 {
+                break;
+            }
+            let n = name[..nl as usize].to_vec();
+            if ty == REG_BINARY && String::from_utf16_lossy(&n).starts_with(PLAN_PREFIX) {
+                out.push((n, data[..dl as usize].to_vec()));
+            }
+        }
+        out
+    }
+
+    fn delete(k: &Key, name: &[u16]) -> Result<(), String> {
+        let z = crate::wide::z(name);
+        // SAFETY: a NUL-terminated name.
+        let r = unsafe { RegDeleteValueW(k.0, z.as_ptr()) };
+        if r != 0 && r != ERROR_FILE_NOT_FOUND { Err(words(r)) } else { Ok(()) }
+    }
+
+    impl PlanBindings for Hklm {
+        fn bind_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String> {
+            let name = binding_name(plan).ok_or("not a plan id")?;
+            let k = create()?;
+            for (n, b) in bindings(&k) {
+                let at = serde_json::from_slice::<serde_json::Value>(&b).ok().and_then(|v| v.get("at").and_then(|a| a.as_i64()));
+                if at.is_none_or(|at| now_s.saturating_sub(at) > PLAN_LIFE_S) {
+                    let _ = delete(&k, &n);
+                }
+            }
+            let wn = crate::host::wide(&name);
+            if read_value(&k, &wn)?.is_some() {
+                return Err(format!("HKLM\\{KEY}: the plan {plan} is bound already"));
+            }
+            let b = binding_bytes(plan, sha256, now_s);
+            // SAFETY: a NUL-terminated name and `b`'s bytes.
+            let r = unsafe { RegSetValueExW(k.0, wn.as_ptr(), 0, REG_BINARY, b.as_ptr(), b.len() as u32) };
+            if r != 0 { Err(words(r)) } else { Ok(()) }
+        }
+
+        fn take_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String> {
+            let name = binding_name(plan).ok_or("not a plan id")?;
+            let Some(k) = open()? else { return Err("no binding of this plan".into()) };
+            let wn = crate::host::wide(&name);
+            match read_value(&k, &wn)? {
+                Some(b) if binds(&b, plan, sha256, now_s) => {
+                    let k = create()?;
+                    delete(&k, &crate::wide::w(&name))
+                }
+                Some(_) => Err("the plan is not the one bound".into()),
+                None => Err("no binding of this plan".into()),
             }
         }
     }

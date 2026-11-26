@@ -11,8 +11,10 @@
 //! the History tab read straight from `journal.json` (read only, F16), and `broadcast` the
 //! window's Broadcast (`WM_SETTINGCHANGE`, one step that loses nothing, F23, behind a cool-down).
 //! And the writer (F19-F23): `plan` (the window's editor and Preview), `apply <plan id>` (its
-//! Apply), `undo <id>` (its Undo), for User PATH only: see "changing User PATH" below. Machine
-//! PATH needs administrator rights: `plan machine` only shows the change.
+//! Apply), `undo <id>` (its Undo), `export <id>` (History's Export .reg...): see "changing User
+//! PATH" below. Machine PATH needs administrator rights: from a shell ALREADY elevated it is
+//! changed by the helper's own job run in this process (`Services::machine`, LOOSEN Q5, the
+//! owner's direction of 2026-11-25); otherwise `plan machine` only shows the change.
 //!
 //! What it must never do, and how it cannot:
 //! - Run what it resolves (F15): resolution is computed from the registry and the file system;
@@ -24,11 +26,15 @@
 //!   reached through a symbolic link is never looked in, and the answer says so (`off_machine`,
 //!   `link`, `device`; `which` then says it judged only part of the way). A typed path goes through
 //!   the family's path rule first.
-//! - Change Machine PATH or any setting, or User PATH outside apply and undo: the engine's jobs see
-//!   `Reader`, whose writing methods refuse; `ThisPc`'s one writer is User PATH through the
-//!   window's own write on `HKCU\Environment` (`env::sys::write_path_in`), used by `make_change`
-//!   alone, after the journal holds the change; the elevated helper is answered with a refusal, so
-//!   it is never started. Added folders are judged first (F21: `judge_folder`).
+//! - Change any setting, or PATH outside apply and undo: the engine's jobs see `Reader`, whose
+//!   writing methods refuse; `ThisPc`'s one writer is User PATH through the window's own write on
+//!   `HKCU\Environment` (`env::sys::write_path_in`), used by `make_change` alone, after the journal
+//!   holds the change. Machine PATH is written only by `make_change` too, only when the token is
+//!   already elevated, through `Services::machine` (the helper's own `work`, its undo record
+//!   first); the helper's process, its pipe and the UAC prompt are never reached (the window's
+//!   `machine_path_set` is answered with a refusal here). Added folders are judged by the rules
+//!   that protect against what nobody chose (`judge_folder`: on this PC, no symbolic link, the
+//!   very folder walked); what the window adds without a word is told (notes).
 //! - Read secrets out of another process (F9): another process is read only when it runs as this
 //!   account at the same or a lower integrity level (`may_read`), and every environment is cut to
 //!   its PATH facts (`path_facts`: PATH, PATHEXT, whether NoDefaultCurrentDirectoryInExePath is
@@ -212,7 +218,7 @@ const JOURNAL_STATE_VALUES: &[&str] = &["damaged", "too_big", "link", "link_else
 const ENTRY_KIND_VALUES: &[&str] = &["pending", "done", "failed", "declined", "refused", "unknown"];
 const SETTLED_VALUES: &[&str] = &["after", "before", "neither"];
 const BY_VALUES: &[&str] = &["window", "command_line"];
-const WHY_NOT_VALUES: &[&str] = &["needs_admin", "not_done", "changed", "running", "unreadable", "partial_value", "unusable"];
+const WHY_NOT_VALUES: &[&str] = &["needs_admin", "no_record", "not_done", "changed", "running", "unreadable", "partial_value", "unusable"];
 const HIVE_WORDS: &[&str] = &["user", "machine"];
 const ACTION_VALUES: &[&str] = &["add", "remove", "move", "clean", "tidy", "restore"];
 const ROW_REASON_VALUES: &[&str] = &[
@@ -235,6 +241,12 @@ const ROW_REASON_VALUES: &[&str] = &[
     "removable_drive",
     "not_fixed_drive",
     "temp_or_downloads",
+    "machine_unsafe",
+    "changed",
+];
+/// What is told about a folder `--add` adds (row `notes`), never a refusal (the parity round,
+/// 2026-11-25: the window adds such a folder without a word).
+const ADDED_NOTE_VALUES: &[&str] = &[
     "writable_by_others",
     "owned_by_other",
     "above_writable_by_others",
@@ -244,13 +256,12 @@ const ROW_REASON_VALUES: &[&str] = &[
     "program_owned_by_other",
     "shadows_windows",
     "not_checked",
-    "changed",
 ];
-const PLAN_WHY_VALUES: &[&str] = &["needs_admin", "not_allowed", "new_danger", "partial_value", "bad_value", "too_long", "no_change", "unreadable"];
+const PLAN_WHY_VALUES: &[&str] = &["needs_admin", "not_allowed", "new_danger", "partial_value", "bad_value", "too_long", "no_change", "unreadable", "empty", "no_system32", "machine_unsafe"];
 const MARK_VALUES: &[&str] = &["same", "added", "removed", "moved"];
 const BROADCAST_STATE_VALUES: &[&str] = &["sent", "cooling_down", "busy", "not_kept", "failed", "not_finished", "not_changed"];
 const MADE_STATE_VALUES: &[&str] = &["done", "not_done", "partial"];
-const MADE_REASON_VALUES: &[&str] = &["changed", "read_back", "not_written", "plan_place", "outcome_not_written"];
+const MADE_REASON_VALUES: &[&str] = &["changed", "read_back", "not_written", "refused", "plan_place", "outcome_not_written"];
 
 /// What `--private` adds everywhere it is taken.
 const PRIVATE: &str = "Also give other accounts' profile folder names in paths and entries (else C:\\Users\\•••\\...). Your own profile folder, your User PATH and this command line's own environment are always exact.";
@@ -309,7 +320,7 @@ const PATH: Cmd = Cmd {
     options: &[core::limit(1, PATH_LIMIT_MAX, PATH_LIMIT, "How many entries are listed, and how many of PATHEXT's extensions."), core::private(PRIVATE)],
     examples: &["path", "path --limit 50", "path --out path.json"],
     result: "summary (counts only), machine { state (of value_state_values), type (REG_EXPAND_SZ | REG_SZ | type <n>), length (characters), value (as stored; other accounts' profile folder names masked without --private), cut (the value shown was cut at 65 536 characters), lossy, hides_text (the value holds text after a NUL that Windows' readers leave out) }, user { the same, always exact }, pathext { machine { state, type, value }, user { the same }, used [ the extensions in effect: the user's value replaces the machine's ], used_total }, built { entries, length } (the PATH a program started now gets; null, with built_error, when Windows did not build it), entries [ { hive (machine | user), index (1-based among the hive's entries; 0 for an empty one), typed (as stored), expanded (what the environment gets, when it differs from typed), state (of entry_state_values: off_machine, link and device are never looked at), level (of level_values: its worst finding), findings [ { level, code (of code_values) } ], duplicate_of { hive, index } (the same text as an earlier entry: this one never wins), same_folder_as { hive, index } (the same folder as an earlier entry under another name: a junction, an 8.3 name or a subst drive; shadowed: this one never wins), cut, lossy } ] (Machine's, then User's: the order a program started now searches), entries_total, more, general [ { level, code, hive (machine | user | null) } ] (about a value as a whole), counts { dangers, warnings, not_looked_at }, withheld.",
-    notes: &["Changing User PATH is plan, then apply (undo goes back); Machine PATH changes are made in VibePath's window (they need administrator rights): plan machine only shows one."],
+    notes: &["Changing PATH is plan, then apply (undo goes back). Machine PATH needs administrator rights: from a shell started as administrator plan machine saves a plan apply makes; otherwise plan machine only shows one (VibePath's window asks for the rights)."],
     values: &[("value_state", VALUE_STATE_VALUES), ("state", ENTRY_STATE_VALUES), ("level", LEVEL_VALUES), ("code", CODE_VALUES)],
     ..Cmd::EMPTY
 };
@@ -334,38 +345,39 @@ const HISTORY: Cmd = Cmd {
         core::private(PRIVATE),
     ],
     examples: &["history", "history --limit 5 --values", "history --out history.json"],
-    result: "summary (counts only), file (false: no journal yet), usable (false: the journal could not be read as one: it was left exactly as it is), state (when not usable: of journal_state_values), detail (Windows' words, when it could not be read), entries [ { id, at, hive (machine | user), state (of entry_state_values), usable (false: an entry VibePath cannot read; only its id when one is there), by (of by_values: which program made it), interrupted (true: pending, and the program making it is gone: the next apply or undo settles it by what the registry holds), change { added, removed, moved } (counts; null when a value is too large to compare), added [ entries ], added_total, removed [ entries ], removed_total, undoes (the change it undid or went back to), settled_as (of settled_values: which of before and after the registry holds now, a fact read now: the entry is not touched; null when it cannot be read), can_undo (undo <id> would go back now, by the journal's rule), why_not (of why_not_values, when it would not), undo_adds (User PATH: how many entries going back would put back into User PATH as it is now; 0 when it only removes; undo judges each as plan --add judges a folder and may answer needs_window; null for Machine PATH), before and after { type, value, cut, lossy } (with --values; null for no value) } ], entries_total, more, withheld. Machine PATH entries name other accounts' profile folders masked without --private; User PATH's are exact.",
+    result: "summary (counts only), file (false: no journal yet), usable (false: the journal could not be read as one: it was left exactly as it is), state (when not usable: of journal_state_values), detail (Windows' words, when it could not be read), entries [ { id, at, hive (machine | user), state (of entry_state_values), usable (false: an entry VibePath cannot read; only its id when one is there), by (of by_values: which program made it), interrupted (true: pending, and the program making it is gone: the next apply or undo settles it by what the registry holds), change { added, removed, moved } (counts; null when a value is too large to compare), added [ entries ], added_total, removed [ entries ], removed_total, undoes (the change it undid or went back to), settled_as (of settled_values: which of before and after the registry holds now, a fact read now: the entry is not touched; null when it cannot be read), can_undo (undo <id> would go back now, by the journal's rule), why_not (of why_not_values, when it would not), undo_adds (User PATH: how many entries going back would put back into User PATH as it is now; 0 when it only removes; null for Machine PATH), before and after { type, value, cut, lossy } (with --values; null for no value) } ], entries_total, more, withheld. Machine PATH entries name other accounts' profile folders masked without --private; User PATH's are exact.",
     notes: &["VibePath keeps the last 200 changes per PC and account, the window's and this command line's together: changes applied one after another here push the oldest out, the window's too (the first .reg copy of each PATH stays beside the journal)."],
     values: &[("journal_state", JOURNAL_STATE_VALUES), ("state", ENTRY_KIND_VALUES), ("by", BY_VALUES), ("settled_as", SETTLED_VALUES), ("why_not", WHY_NOT_VALUES)],
     ..Cmd::EMPTY
 };
 
-const HIVE: Arg = Arg { name: "hive", ty: Type::Words(HIVE_WORDS), required: true, many: false, meaning: "user (your own User PATH, HKCU\\Environment, changed here) or machine (the whole PC's: shown as a plan only, never applied here: it needs administrator rights)." };
+const HIVE: Arg = Arg { name: "hive", ty: Type::Words(HIVE_WORDS), required: true, many: false, meaning: "user (your own User PATH, HKCU\\Environment) or machine (the whole PC's: it needs administrator rights, so from a shell you started as administrator the plan is saved and applied here, otherwise it is only shown)." };
 
 const PLAN: Cmd = Cmd {
     name: "plan",
-    purpose: "Work out a change to User PATH and save it as a plan to apply (the window's editor and Preview): add folders, remove or move entries, clean hidden characters out, tidy away dead and repeated entries, or go back to a version the journal holds. It changes nothing; the plan holds the exact value it was made from and the exact value it would write, and what every folder it adds looked like.",
+    purpose: "Work out a change to User PATH (or, from a shell started as administrator, Machine PATH) and save it as a plan to apply (the window's editor and Preview): add folders, remove or move entries, clean hidden characters out, tidy away dead and repeated entries, or go back to a version the journal holds. It changes nothing; the plan holds the exact value it was made from and the exact value it would write, and what every folder it adds looked like.",
     args: &[HIVE],
     options: &[
-        Opt { name: "--add", kind: core::Kind::Repeat(ADD_MAX), ty: Type::Text("folder"), default: Def::None, meaning: "A folder to add (up to 16), written out in full: X:\\folder\\..., on a fixed disk of this PC, no variable (no %), no . or .. part, no ; or quote. It must be there now, be a folder, be reached without a symbolic link (a junction onto this PC's disks is judged by where it leads), not be under a Temp or Downloads folder, not be writable, deletable or owned by any other account (neither it nor a folder above it: another account could put a program there that runs as you), not be an online-only cloud folder, and hold no link, no program named as one of Windows' own commands and no program or DLL another account may rewrite or owns (nor hand every new file in it to another account): each program (by Windows' PATHEXT, the registry's and this command line's) and each DLL is judged by its own permissions, read without opening its contents, at most 2 000 of them in a folder (more: too_many_programs), within 90 seconds for the whole command (past it: not_checked). Else the plan is not ready (ready false; apply refuses needs_window): a folder other accounts can write (a folder made under a drive's root usually is) is not added by the command line; VibePath's window can add it. Added at the end unless --first, --before or --after places them, in the order given." },
+        Opt { name: "--add", kind: core::Kind::Repeat(ADD_MAX), ty: Type::Text("folder"), default: Def::None, meaning: "A folder to add (up to 16), written out in full: X:\\folder\\..., on a fixed disk of this PC, no . or .. part, no ; or quote; a variable (%USERPROFILE%\\bin) is taken in a PATH of type REG_EXPAND_SZ, judged by what it expands to now for you and stored as typed (in Machine PATH, services and other accounts expand it with their own variables, so it may name another folder for them). It must be there now, be a folder, be reached without a symbolic link (a junction onto this PC's disks is judged by where it leads), not be under a Temp or Downloads folder and not be an online-only cloud folder. What VibePath's window adds without a word is said in the row instead (notes, never a refusal): a folder another account can write, delete or own, or a folder above it (others_can_write: any program another account puts there runs when you type its name; a folder made under a drive's root, like C:\\tools\\bin, usually is), a link in it (a linked program can be re-pointed later by whoever owns the link), a program or DLL in it another account may rewrite or owns, a program named as one of Windows' own commands (shadows: it changes what find or sort run in every shell after it), more than 2 000 programs (too_many_programs) or judging cut short at 90 seconds (not_checked). Each program and DLL is judged by its own permissions, read without opening its contents. Added at the end unless --first, --before or --after places them, in the order given." },
         Opt { name: "--remove", kind: core::Kind::Repeat(REMOVE_MAX), ty: Type::Text("entry"), default: Def::None, meaning: "An entry to remove (up to 64): every entry it names (repeats of one folder by text are all named). An entry is named by its text as stored (compared as VibePath compares entries: case, surrounding quotes and spaces, / for \\, a trailing \\ and . or .. parts do not count; never by what a variable expands to) or by #N, its number as path lists it (index); so for --move, --before and --after." },
-        Opt { name: "--move", kind: core::Kind::Repeat(MOVE_MAX), ty: Type::Text("entry"), default: Def::None, meaning: "An entry to move (up to 16), each naming exactly one entry; with --first, --before or --after (which it needs). A moved entry is judged as an added folder is." },
+        Opt { name: "--move", kind: core::Kind::Repeat(MOVE_MAX), ty: Type::Text("entry"), default: Def::None, meaning: "An entry to move (up to 16), each naming exactly one entry; with --first, --before or --after (which it needs). A moved entry changes which program wins: shadows_path names them." },
         Opt::flag("--first", "The added or moved entries go first in User PATH."),
         Opt::value("--before", Type::Text("entry"), Def::None, "The added or moved entries go just before this entry (exactly one; not one that is removed or moved)."),
         Opt::value("--after", Type::Text("entry"), Def::None, "The added or moved entries go just after this entry (exactly one; not one that is removed or moved)."),
-        Opt::flag("--clean", "Take hidden control and direction characters out of every entry (the window's Clean). An entry that changes is judged as an added folder is."),
+        Opt::flag("--clean", "Take hidden control and direction characters out of every entry (the window's Clean)."),
         Opt::flag("--tidy", "Remove dead entries, repeats (of an earlier entry, or of one Machine PATH has) and empty entries (the window's Tidy): an entry whose folder cannot be told (off this PC, unreadable, its drive not there now) is never removed."),
-        Opt::value("--restore", Type::Number { min: 1, max: u64::MAX }, Def::None, "Go back to the value a done change in the journal wrote (history's id): the window's Restore this version, as a new change in User PATH's type as it is now. Nothing else with it; every entry it adds to User PATH as it is now is judged as --add judges a folder (one written with a variable, by what it expands to)."),
+        Opt::value("--restore", Type::Number { min: 1, max: u64::MAX }, Def::None, "Go back to the value a done change in the journal wrote (history's id): the window's Restore this version, as a new change in that PATH's type as it is now. Nothing else with it; the entries it puts back are listed as add rows. For User PATH they are not judged (they were your PATH before; the journal they come from can be written by any program running as you, as User PATH itself can). For Machine PATH the version must be one VibePath's administrator step recorded writing (else no_record), and every entry it adds is judged: on this PC's own fixed disks, no share, device path or removable drive, no symbolic link (else machine_unsafe)."),
         core::private("Also give other accounts' profile folder names in Machine PATH (plan machine; else C:\\Users\\•••\\...). User PATH is always exact."),
     ],
     examples: &["plan user --add \"C:\\Program Files\\Git\\cmd\"", "plan user --add C:\\Users\\you\\AppData\\Local\\Programs\\Tool\\bin --first", "plan user --move #5 --before #1", "plan user --remove C:\\Old\\bin --tidy", "plan user --restore 1792740000123", "plan machine --remove #7"],
-    result: "summary, plan { id (what apply takes; null for plan machine: nothing is saved), hive, ready (advice: apply checks everything again), route (here | needs_admin), why [ of plan_why_values ], expires_at (null for machine) }, before { state (value | missing), type, length, sha256 (of the value's UTF-16 units), value }, after { the same }, rows [ { action (of action_values: add is also each entry a restore puts back), entry (as it will be stored, or as named), from (its number before; null for an added folder), to (its number after; null when it goes), allowed, reason (of row_reason_values, when not allowed), shadows [ names of Windows' own commands it holds programs for ], shadows_path [ program names that would run from another folder because of this row: an added or moved folder's that now come before a later folder's, a removed or moved one's that a later folder now runs; the first 50; told, never a refusal ], shadows_path_total, detail (Windows' words) } ], diff [ { mark (of mark_values), entry } ], diff_total, more, change { added, removed, moved }, findings [ { level, code, entry (its number; null for the value as a whole), new (the change brings it) } ] (warnings, dangers and unknowns of the planned value), lengths { value, merged, value_limit (32766), merged_limit (32767) }, withheld.",
+    result: "summary, plan { id (what apply takes; null for plan machine from a shell that is not elevated: nothing is saved), hive, ready (advice: apply checks everything again), route (here | needs_admin), elevated (true: a Machine PATH plan made in an elevated shell, applied here), why [ of plan_why_values ], expires_at (null when not saved) }, before { state (value | missing), type, length, sha256 (of the value's UTF-16 units), value }, after { the same }, rows [ { action (of action_values: add is also each entry a restore puts back), entry (as it will be stored, or as named), from (its number before; null for an added folder), to (its number after; null when it goes), allowed, reason (of row_reason_values, when not allowed), others_can_write (an added folder: another account can change what it runs), notes [ of note_values: what is told about an added folder, never a refusal ], shadows [ names of Windows' own commands it holds programs for ], shadows_path [ program names that would run from another folder because of this row: an added or moved folder's that now come before a later folder's, a removed or moved one's that a later folder now runs; the first 50; told, never a refusal ], shadows_path_total, detail (Windows' words, or a note's program or link names) } ], diff [ { mark (of mark_values), entry } ], diff_total, more, change { added, removed, moved }, findings [ { level, code, entry (its number; null for the value as a whole), new (the change brings it) } ] (warnings, dangers and unknowns of the planned value), lengths { value, merged, value_limit (32766), merged_limit (32767) }, withheld.",
     notes: &[
-        "User PATH is a search path: a folder added to it decides which program runs when you type a name, in every program started afterwards. So a folder is added here only under the rules --add names, and a plan that brings a new danger finding is not ready.",
+        "PATH is a search path: a folder added to it decides which program runs when you type a name, in every program started afterwards. A folder is added as the window adds it; what the window does not warn about is said on its row (notes, others_can_write, shadows), and a plan that brings a new danger finding (a folder you can write in Machine PATH, a missing folder that can be made, a PATH over its length) is not ready.",
+        "Machine PATH from a shell you started as administrator: the plan is saved and apply changes PATH for every account and for services, by the window's own administrator step run inside this process (no prompt, no second program), with its undo record in HKLM\\SOFTWARE\\VibePath. The plan is bound there too (its id, a hash of its file and the time): apply takes a Machine PATH plan only when its file is exactly the one bound (plan_unbound otherwise), so no program running as you can write one an elevated apply would act on. Every folder it adds or puts back must be on this PC's own fixed disks, reached without a link, and changeable only by administrators: a folder, a folder above it or a junction on the way that an account without administrator rights can write or re-point is refused (machine_unsafe; the window shows it as a danger and lets you decide, the command line refuses it for Machine PATH). An agent you leave running in such a shell can change it with no prompt per change. It never asks for administrator rights itself.",
         "The value is bound: apply writes exactly the value the plan shows, and only while User PATH is still exactly the value the plan was made from (the same text and registry type). The registry type stays as it is (REG_EXPAND_SZ or REG_SZ; a new User PATH is REG_EXPAND_SZ) and variables are never expanded in what is written.",
         "Several placed folders: give them all with one --first, --before or --after (they go there together, in order); --add and --move do not go in one plan. Make the next plan once the first is applied: a plan is made from User PATH as it is.",
     ],
-    values: &[("plan_why", PLAN_WHY_VALUES), ("action", ACTION_VALUES), ("row_reason", ROW_REASON_VALUES), ("mark", MARK_VALUES), ("level", LEVEL_VALUES), ("code", CODE_VALUES)],
+    values: &[("plan_why", PLAN_WHY_VALUES), ("action", ACTION_VALUES), ("row_reason", ROW_REASON_VALUES), ("note", ADDED_NOTE_VALUES), ("mark", MARK_VALUES), ("level", LEVEL_VALUES), ("code", CODE_VALUES)],
     any_of: &[&["--add", "--remove", "--move", "--clean", "--tidy", "--restore"]],
     not_together: &[&["--first", "--before", "--after"], &["--add", "--move"], &["--restore", "--add"], &["--restore", "--remove"], &["--restore", "--move"], &["--restore", "--clean"], &["--restore", "--tidy"]],
     ..Cmd::EMPTY
@@ -378,11 +390,11 @@ const APPLY: Cmd = Cmd {
     purpose: "Make a saved User PATH plan so (the window's Apply): User PATH read again, every rule of the plan checked again, the change journaled before it is made, written, read back, journaled as done, then the message that the environment changed sent (as the window does, within broadcast's cool-down).",
     args: &[PLAN_ID],
     examples: &["apply 001792740000123-04120"],
-    result: "summary (what was changed, or that nothing was), applied { plan, hive (user), entry (the journal's id for this change), undo (the id undo takes; null when not done or when the change's record could not be finished), state (of made_state_values: partial is a change made whose record stays pending), reason (of made_reason_values; null when done), sha256 (of User PATH now) }, broadcast { sent, state (of broadcast_state_values), explorer_has_new_path, next_at }. When the change was not made after its record was written (User PATH changed at that moment, or the write failed), the journal says so too.",
+    result: "summary (what was changed, or that nothing was), applied { plan, hive (user | machine), entry (the journal's id for this change), undo (the id undo takes; null when not done or when the change's record could not be finished), state (of made_state_values: partial is a change made whose record stays pending), reason (of made_reason_values; null when done; refused: the administrator step's own rules said no, detail says why), sha256 (of that PATH now) }, broadcast { sent, state (of broadcast_state_values), explorer_has_new_path, next_at }. When the change was not made after its record was written (the PATH changed at that moment, or the write failed), the journal says so too.",
     notes: &[
-        "Refused, with nothing changed: a plan id that was never made or is over 30 days old (not_found); a plan applied already (applied: a plan is applied once; error.detail holds its journal entry), or used by an apply that did not change User PATH (spent: error.items holds its entry and outcome; make a new plan); a plan machine (needs_admin); a plan that is not ready, or whose rules no longer hold now (needs_window; error.items says which rows); User PATH not exactly the value the plan was made from, or a folder it adds no longer the very folder it judged (changed); the journal busy, damaged or not writable (the change is never made without its record on disk first).",
-        "Only HKCU\\Environment's Path is written, through the same write as the window's Apply, and nothing else in the registry; an elevated shell changes nothing more (the user it runs as: an elevated shell started with another administrator's account changes that account's User PATH). It never starts a program.",
-        "The message that the environment changed: sent after a change that was done, unless one was sent less than 30 seconds ago (by apply, undo or broadcast: state cooling_down; send it later with broadcast), so a run of changes is never a flood of messages.",
+        "Refused, with nothing changed: a plan id that was never made or is over 30 days old (not_found); a plan applied already (applied: a plan is applied once; error.detail holds its journal entry), or used by an apply that did not change that PATH (spent: error.items holds its entry and outcome; make a new plan); a Machine PATH plan from a shell that is not elevated (needs_admin), or whose file is not exactly the one the elevated plan bound (plan_unbound), or that would add a folder off this PC's fixed disks or behind a link (machine_unsafe); a plan that is not ready, or whose rules no longer hold now (not_ready; error.items says which rows); the PATH not exactly the value the plan was made from, or a folder it adds no longer the very folder it judged (changed); the journal busy, damaged or not writable (the change is never made without its record on disk first).",
+        "User PATH (HKCU\\Environment's Path) is written through the same write as the window's Apply. Machine PATH, from a shell you started as administrator only, is written by the window's own administrator step inside this process (its rules: the value read again, not empty, System32 in it; its undo record in HKLM\\SOFTWARE\\VibePath first; REG_EXPAND_SZ; read back). Nothing else in the registry; it never starts a program and never asks for administrator rights.",
+        "The message that the environment changed is sent after every change that was done, as the window sends it (state sent); a broadcast right after it waits out the 30-second cool-down.",
     ],
     values: &[("made_state", MADE_STATE_VALUES), ("made_reason", MADE_REASON_VALUES), ("broadcast_state", BROADCAST_STATE_VALUES)],
     ..Cmd::EMPTY
@@ -392,13 +404,13 @@ const UNDO_ID: Arg = Arg { name: "id", ty: Type::Text("journal entry id"), requi
 
 const UNDO: Cmd = Cmd {
     name: "undo",
-    purpose: "Go back from one User PATH change in the journal, the window's or this command line's (the window's Undo): only while User PATH is still exactly what that change wrote; the value before it is written back as a new, journaled change.",
+    purpose: "Go back from one PATH change in the journal, the window's or this command line's (the window's Undo): only while that PATH is still exactly what the change wrote; the value before it is written back as a new, journaled change. A Machine PATH change only from a shell started as administrator.",
     args: &[UNDO_ID],
     examples: &["undo 1792740000123"],
-    result: "summary, undone { entry (the change gone back from), new_entry (the journal's id for the way back; what undo takes to go forward again), state (of made_state_values), reason (of made_reason_values; null when done), sha256 (of User PATH now) }, broadcast { as apply's }.",
+    result: "summary, undone { entry (the change gone back from), new_entry (the journal's id for the way back; what undo takes to go forward again), state (of made_state_values), reason (of made_reason_values; null when done), sha256 (of that PATH now) }, broadcast { as apply's }.",
     notes: &[
-        "A change still pending whose program is gone (a killed apply) is undone too when User PATH holds what it would have written: it is settled as done first, then gone back from. Refused: a Machine PATH change (needs_admin), a change not done (not_done), one whose program still runs (running), PATH changed since (changed: history's can_undo says it before).",
-        "The value put back is the journal's, in its own registry type (REG_SZ stays REG_SZ); every entry it adds to User PATH as it is now is judged as plan --add judges a folder, and one that fails makes the undo needs_window (error.items lists them; the window can still undo it).",
+        "A User PATH change still pending whose program is gone (a killed apply) is undone too when User PATH holds what it would have written: it is settled as done first, then gone back from. Refused: a Machine PATH change from a shell that is not elevated (needs_admin), or one without the administrator step's undo record (no_record: the journal's word alone never undoes Machine PATH), a change not done (not_done), one whose program still runs (running), PATH changed since (changed: history's can_undo says it before).",
+        "The value put back is the journal's, in its own registry type (REG_SZ stays REG_SZ), as the window's Undo puts it back. For User PATH the folders it adds again are not judged (they were your PATH before; the journal can be written by any program running as you, as User PATH itself can). For Machine PATH it goes only through the administrator step's own record, and every folder it would put back must be on this PC's own fixed disks, reached without a link (machine_unsafe).",
     ],
     values: &[("made_state", MADE_STATE_VALUES), ("made_reason", MADE_REASON_VALUES), ("broadcast_state", BROADCAST_STATE_VALUES)],
     ..Cmd::EMPTY
@@ -409,7 +421,21 @@ const BROADCAST: Cmd = Cmd {
     purpose: "Tell running programs that the environment changed (WM_SETTINGCHANGE \"Environment\" to every top-level window, as the window's Broadcast does): Explorer re-reads PATH from the registry, so what is started from it afterwards gets the new PATH; most other programs never look. It changes no setting and loses nothing.",
     examples: &["broadcast"],
     result: "summary, sent, finished (false: the windows had not all answered within 60 s; error partial), elapsed_ms (how long the windows took), timeout_per_window_ms (a window that does not answer in this long, or hangs, is passed over), explorer_has_new_path (asked 2 s later: true when every Explorer of yours has the PATH a program started now gets; false when one has not; null when none could be read), cooldown_ms, next_at (when it may be sent again).",
-    notes: &["At most once in 30 seconds, counting the message apply and undo send after a change: one sooner is refused (state cooling_down; error.items holds the milliseconds left). The cool-down is a stamp file in VibePath's own data folder (companion\\broadcast.stamp), written under a lock before the message goes out."],
+    notes: &["At most once in 30 seconds, counting the message apply and undo send after a change (theirs always goes out): one sooner is refused (state cooling_down; error.items holds the milliseconds left). The cool-down is a stamp file in VibePath's own data folder (companion\\broadcast.stamp), written under a lock before the message goes out."],
+    ..Cmd::EMPTY
+};
+
+const EXPORT: Cmd = Cmd {
+    name: "export",
+    purpose: "Save the value one change in the journal wrote (or, with --before, the value it replaced) as a .reg file of that PATH (the window's History, Export .reg...). It changes nothing: the registry is written only if someone opens the .reg file later, after Windows asks whether to add it.",
+    args: &[UNDO_ID],
+    options: &[
+        Opt::value("--reg", Type::File(&[".reg"]), Def::None, "Where the .reg file goes (needed): a name ending in .reg, in a folder that is there; a file already there only with --overwrite; never in VibePath's own folders."),
+        Opt::flag("--before", "The value before that change instead of the one it wrote."),
+    ],
+    examples: &["export 1792740000123 --reg C:\\Users\\you\\Desktop\\path.reg", "export 1792740000123 --before --reg before.reg"],
+    result: "summary, entry, hive (user | machine), value (after | before), length (characters), sha256 (of the value's UTF-16 units), file (where it was written).",
+    notes: &["The .reg file holds the whole value exactly (other accounts' profile folder names in Machine PATH too: it is your file, not this document). Opening it later replaces that PATH with it, after Windows' own question; for Machine PATH that needs administrator rights."],
     ..Cmd::EMPTY
 };
 
@@ -420,7 +446,12 @@ const STATES: &[&str] = &[
     "stamp_place",
     PROFILE_OFF_PC,
     "needs_admin",
-    "needs_window",
+    "not_ready",
+    "machine_refused",
+    "machine_unsafe",
+    "plan_unbound",
+    "no_record",
+    "no_value",
     "applied",
     "running",
     "plan_place",
@@ -451,15 +482,15 @@ pub static APP: core::App = core::App {
     title: "VibePath",
     exe: "VibePath-cli.exe",
     version: crate::VERSION,
-    purpose: "What a command name resolves to and why, what is on PATH for you and for the PC, which running programs have a stale PATH, VibePath's journal of PATH changes, and changing your own User PATH as plan, apply and undo. It never runs a command it resolves, never changes Machine PATH (that needs administrator rights: VibePath's window) and adds to PATH only folders it has judged safe to search.",
+    purpose: "What a command name resolves to and why, what is on PATH for you and for the PC, which running programs have a stale PATH, VibePath's journal of PATH changes (and a version of it as a .reg file), and changing PATH as plan, apply and undo: your own User PATH, and Machine PATH from a shell you started as administrator. It never runs a command it resolves and never asks for administrator rights.",
     internal: INTERNAL,
     servers: "with no drive letter mapped to it",
-    commands: &[WHICH, PATH, STALE, PLAN, APPLY, UNDO, HISTORY, BROADCAST, core::HELP, core::VERSION],
+    commands: &[WHICH, PATH, STALE, PLAN, APPLY, UNDO, HISTORY, EXPORT, BROADCAST, core::HELP, core::VERSION],
     states: STATES,
     // The journal and plans are read as input files through the guard.
     reads_files: true,
     notes: &[
-        "It never runs the command it is asked about, nor any match, nor any other program: what would run is worked out from PATH, PATHEXT, App Paths, the shells' own commands and App Execution Aliases by looking at the registry and this PC's own disks. Of the registry it writes only User PATH (HKCU\\Environment, the value Path: apply and undo, each journaled first as the window does); it never changes Machine PATH or another setting, never opens a window, a dialog or a UAC prompt, never asks for administrator rights and never changes the window's settings; besides the journal it writes only its own files (plans, marks, the cool-down stamp) in VibePath's data folder.",
+        "It never runs the command it is asked about, nor any match, nor any other program: what would run is worked out from PATH, PATHEXT, App Paths, the shells' own commands and App Execution Aliases by looking at the registry and this PC's own disks. Of the registry it writes only User PATH (HKCU\\Environment, the value Path) and, from a shell you already started as administrator, Machine PATH with the window's administrator step's undo record (HKLM\\SOFTWARE\\VibePath): apply and undo, each journaled first as the window does. It never changes another setting, never opens a window, a dialog or a UAC prompt, never starts VibePath's administrator helper, never asks for administrator rights and never changes the window's settings; besides the journal it writes only its own files (plans, marks, the cool-down stamp) in VibePath's data folder, and the .reg file export is told to write.",
         "It contacts no other machine itself (which --details checks signatures with revocation lists and certificates from Windows' cache only, but Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com). A PATH entry, current folder, App Paths target or typed path on a share (\\\\server\\...), on a mapped network drive or any drive that is not one of this PC's own disks, behind a symbolic link or a junction whose target is any of those, written as a device path (any spelling of \\\\?\\, \\\\.\\, \\??\\ but a plain \\\\?\\X:\\), or with a folder name ending in a dot or a space is listed but never looked in or at (state or reason off_machine, link, device, not_a_path; which then says judged: partial). Every path that is looked at is opened in its verbatim form, exactly as it was judged. A typed path on a share is taken only when a drive letter is mapped to its server, and even then not looked in. VibePath's own folders and your profile folder are named without Windows checking that they are there, so a profile kept on a server is never opened: history and broadcast then answer profile_off_pc, and an --out inside such a folder is refused (own_folder).",
         "PATH entries are your own data: your User PATH, your own profile folder and this command line's own environment are exact. Other accounts' profile folder names in Machine PATH, in other processes' paths and in history are masked (C:\\Users\\•••\\...) unless --private is given. Of another process's environment only PATH, PATHEXT and whether NoDefaultCurrentDirectoryInExePath is set are read into the answer: no other variable's name or value, with or without --private.",
         "A process is pid plus started (its start, RFC 3339 with milliseconds): stale gives both; give both to which (--context <pid> --started <time>), and a PID that belongs to another process by now answers changed. Another process is read only when it runs as this account at the same or a lower integrity level: an elevated shell reads elevated processes too; another account's never (other_user); one that cannot be opened at all, or whose owner cannot be read, is not_readable. Of a process that is not read nothing is said but that state.",
@@ -1400,6 +1431,51 @@ pub struct Services {
     pub list: Box<ListFn>,
     /// Which User PATH this run reads and changes (`route`).
     pub route: Route,
+    /// Machine PATH's change from a shell the person ALREADY elevated (LOOSEN Q5): the window's
+    /// admin helper's own job, run in this process (`machine_job`: `helper::work` on the real
+    /// Machine PATH with the helper's admin-only undo records). Never a second process, a pipe or
+    /// a prompt; used only when `elevated` says so. None in a dev-hooks build (a live check never
+    /// writes Machine PATH) and in the tests that do not hand one in.
+    pub machine: Option<Box<dyn MachineRoute>>,
+}
+
+/// Machine PATH as an elevated companion reaches it (`Services::machine`): the helper's own job,
+/// the helper's own undo records (read), and the binding of Machine PATH plans in the same
+/// admin-only store (PATHP-N-1: written by an elevated `plan`, taken by an elevated `apply`).
+pub trait MachineRoute {
+    /// The helper's job on Machine PATH (`helper::work`), one change.
+    fn change(&self, r: &crate::helper::Request) -> crate::helper::Answer;
+    /// The helper's record of a change it made (Ok(None): none).
+    fn record(&self, id: &crate::records::Id) -> Result<Option<crate::records::Record>, String>;
+    /// The plan bindings.
+    fn plans(&self) -> &dyn crate::records::PlanBindings;
+}
+
+/// The real route (a shipped build only): `helper::work` on the real Machine PATH, its undo records
+/// and the plans' bindings in the helper's own admin-only key (HKLM\SOFTWARE\VibePath), exactly
+/// the calls the helper's process makes.
+#[cfg(not(feature = "dev-hooks"))]
+struct RealRoute;
+
+#[cfg(not(feature = "dev-hooks"))]
+impl MachineRoute for RealRoute {
+    fn change(&self, r: &crate::helper::Request) -> crate::helper::Answer {
+        crate::helper::work(&crate::helper::RealMachine, &crate::records::sys::Hklm, r)
+    }
+    fn record(&self, id: &crate::records::Id) -> Result<Option<crate::records::Record>, String> {
+        crate::records::Records::get(&crate::records::sys::Hklm, id)
+    }
+    fn plans(&self) -> &dyn crate::records::PlanBindings {
+        &crate::records::sys::Hklm
+    }
+}
+
+fn machine_job() -> Option<Box<dyn MachineRoute>> {
+    #[cfg(not(feature = "dev-hooks"))]
+    let job: Option<Box<dyn MachineRoute>> = Some(Box::new(RealRoute));
+    #[cfg(feature = "dev-hooks")]
+    let job: Option<Box<dyn MachineRoute>> = None;
+    job
 }
 
 impl Services {
@@ -1416,6 +1492,7 @@ impl Services {
             wait: crate::store_lock::COMPANION_WAIT,
             list: Box::new(list_folder),
             route: route(),
+            machine: machine_job(),
             pc: Arc::new(ThisPc::new()),
             place: place_fn,
             file: Arc::new(probe_file),
@@ -1596,6 +1673,7 @@ pub enum Line {
     Plan { hive: Hive, edits: Edits, private: bool },
     Apply { id: String },
     Undo { id: u64 },
+    Export { id: u64, before: bool },
 }
 
 /// The command as the window's Command field takes it (`input::command`): a path with a space in
@@ -1687,6 +1765,14 @@ pub fn line(p: &core::Parsed) -> Result<Line, Usage> {
             let t = p.args[0].to_str().filter(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()));
             let id = t.and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0).ok_or_else(|| bad("undo takes a change's id as history gave it (digits only).", Some(p.args[0].as_os_str())))?;
             Line::Undo { id }
+        }
+        "export" => {
+            let t = p.args[0].to_str().filter(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()));
+            let id = t.and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0).ok_or_else(|| bad("export takes a change's id as history gave it (digits only).", Some(p.args[0].as_os_str())))?;
+            if p.text("--reg").is_none() {
+                return Err(bad("export needs --reg <file.reg>: where the .reg file goes.", None));
+            }
+            Line::Export { id, before: p.flag("--before") }
         }
         _ => Line::Core,
     })
@@ -1834,9 +1920,10 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
             Ok(()) => return broadcast_cmd(s),
             Err(f) => Err(f),
         },
-        // Machine PATH is only shown (no file is saved); a User PATH plan is saved in VibePath's
-        // own data folder, and apply and undo write the journal there: none of it off this PC.
-        Line::Plan { hive: Hive::Machine, edits, private } => plan_cmd(Hive::Machine, &edits, private, s),
+        // Machine PATH unelevated is only shown (no file is saved); any other plan is saved in
+        // VibePath's own data folder, and apply and undo write the journal there: none of it off
+        // this PC.
+        Line::Plan { hive: Hive::Machine, edits, private } if !machine_here(s) => plan_cmd(Hive::Machine, &edits, private, s),
         Line::Plan { hive, edits, private } => own_data_here(s).and_then(|_| plan_cmd(hive, &edits, private, s)),
         Line::Apply { id } => match own_data_here(s) {
             Ok(()) => return apply_cmd(&id, s),
@@ -1846,6 +1933,7 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
             Ok(()) => return undo_cmd(id, s),
             Err(f) => Err(f),
         },
+        Line::Export { id, before } => own_data_here(s).and_then(|_| export_cmd(id, before, call, s)),
     };
     match r {
         Ok(j) => Outcome::ok(j),
@@ -2914,6 +3002,7 @@ fn history_cmd(values: bool, private: bool, call: &Call, s: &Services) -> J {
     };
     let now = [(Hive::Machine, reader.read(Hive::Machine, "Path")), (Hive::User, reader.read(Hive::User, "Path"))];
     let user_hidden = matches!(now[1].1, Read::Value(_)) && reader.path_holds_more(Hive::User);
+    let machine_hidden = matches!(now[0].1, Read::Value(_)) && reader.path_holds_more(Hive::Machine);
     let mut entries: Vec<(u64, J)> = Vec::new();
     for v in raw {
         let id = v.get("id").and_then(|x| x.as_u64());
@@ -2950,11 +3039,11 @@ fn history_cmd(values: bool, private: bool, call: &Call, s: &Services) -> J {
             Read::Error(_) => None,
         });
         o.set("settled_as", settled);
-        let can = undo_check(&e, &now[1].1, user_hidden);
+        let can = if hive == Hive::Machine { undo_check(&e, &now[0].1, machine_hidden, machine_here(s)) } else { undo_check(&e, &now[1].1, user_hidden, false) };
         o.set("can_undo", can.is_ok());
         o.set("why_not", can.err());
-        // How many entries going back would put back into User PATH as it is now (undo judges
-        // each as --add judges a folder, and may answer needs_window).
+        // How many entries going back would put back into User PATH as it is now (told; undo puts
+        // them back as the window's Undo does).
         let adds = (hive == Hive::User).then(|| match &e.before {
             None => 0,
             Some(b) => {
@@ -3040,7 +3129,7 @@ enum Sent {
 /// then `WM_SETTINGCHANGE` "Environment" to every window, timed and bounded, then whether
 /// Explorer took the new PATH (asked 2 s later). broadcast, apply and undo all send through here,
 /// so they share the one cool-down.
-fn send_paced(s: &Services) -> Sent {
+fn send_paced(s: &Services, paced: bool) -> Sent {
     let dir = match stamp_folder(s) {
         Ok(d) => d,
         Err(f) => return Sent::NotKept(f),
@@ -3063,8 +3152,11 @@ fn send_paced(s: &Services) -> Sent {
         Err(guard::ReadRefusal::Io(e)) => return Sent::NotKept(Failure::new("io", "The broadcast's cool-down could not be read, so nothing was sent.").with_detail(core::os_words(&e))),
         Err(r) => return Sent::NotKept(Failure::refused(kept, "stamp_place").with_detail(r.word())),
     };
-    // A stamp from the future (a clock set back) does not hold the step back for ever.
-    if let Some(t) = last.filter(|t| *t <= now)
+    // A stamp from the future (a clock set back) does not hold the step back for ever. The message
+    // after a change that was done is never held back (the window sends one after every change);
+    // it still writes the stamp, so a broadcast right after it waits.
+    if paced
+        && let Some(t) = last.filter(|t| *t <= now)
         && now - t < COOLDOWN_MS as i64
     {
         return Sent::Cooling(COOLDOWN_MS as i64 - (now - t));
@@ -3097,7 +3189,7 @@ fn send_paced(s: &Services) -> Sent {
 
 /// `broadcast`: the message, held to the cool-down (`send_paced`).
 fn broadcast_cmd(s: &Services) -> Outcome<J> {
-    match send_paced(s) {
+    match send_paced(s, true) {
         Sent::NotKept(f) => Outcome::fail(f),
         Sent::Cooling(left) => Outcome::fail(Failure::refused("A broadcast was sent less than 30 seconds ago; it can be sent again once that time is up.", "cooling_down").with_items(vec![J::from(left)])),
         Sent::Done { elapsed, explorer, next_at } => {
@@ -3138,13 +3230,13 @@ fn broadcast_cmd(s: &Services) -> Outcome<J> {
     }
 }
 
-/// The message after a change apply or undo made (the window sends it after every Apply and
-/// Undo), held to broadcast's cool-down: one sent less than 30 s ago (by any of the three) means
-/// none now (`cooling_down`, with when it may go), so a run of changes is no flood. Never a reason
-/// to call the change not made.
+/// The message after a change apply or undo made, always (LOOSEN row 8: the window's `apply_job`
+/// sends it after every Apply and Undo): not held to broadcast's cool-down, but it writes the
+/// stamp and takes the lock as broadcast does (`busy` when a broadcast is going out right then).
+/// Never a reason to call the change not made.
 fn broadcast_after(s: &Services) -> J {
     let o = |sent: bool, state: &str, explorer: Option<bool>, next_at: Option<String>| obj! { "sent" => sent, "state" => state, "explorer_has_new_path" => explorer, "next_at" => next_at };
-    match send_paced(s) {
+    match send_paced(s, false) {
         Sent::Done { explorer, next_at, .. } => o(true, "sent", explorer, next_at),
         Sent::Unfinished { next_at, .. } => o(true, "not_finished", None, next_at),
         Sent::Failed => o(false, "failed", None, None),
@@ -3201,7 +3293,9 @@ pub struct Edits {
 /// What a folder to be added to PATH is (`judge_folder`; the tests' fake).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
-    /// Fine, or why it may not be added (of `ROW_REASON_VALUES`).
+    /// Fine, or why it may not be added (of `ROW_REASON_VALUES`): what it is (missing, not a
+    /// folder, off this PC, behind a symbolic link, online-only, on a removable drive) and whether
+    /// it is still the very folder walked (`changed`).
     pub verdict: Result<(), &'static str>,
     /// Windows' words beside a refusal.
     pub detail: Option<String>,
@@ -3211,13 +3305,37 @@ pub struct Folder {
     pub id: Option<(u64, [u8; 16])>,
     /// The names of what is in it that is not a folder.
     pub files: Vec<W>,
+    /// What is told about a folder that may be added (the parity round, 2026-11-25: the window
+    /// adds it without a word): another account can write or own it or a folder above it or a
+    /// program in it, a link inside it, more programs than are judged one by one, judging cut
+    /// short (of `ADDED_NOTE_VALUES`), each with Windows' words or the program's name.
+    pub notes: Vec<(&'static str, Option<String>)>,
+    /// Only SYSTEM, Administrators and TrustedInstaller can change it, a folder above it, or a
+    /// junction on the way to it (PATHP-N-5: what Machine PATH requires, `machine_unsafe`).
+    pub machine_safe: bool,
 }
+
+/// One thing told about a folder that may be added (`Folder::notes`).
+pub type Note = (&'static str, Option<String>);
 
 impl Folder {
     pub fn refused(why: &'static str, detail: Option<String>) -> Folder {
-        Folder { verdict: Err(why), detail, real: W::new(), id: None, files: Vec::new() }
+        Folder { verdict: Err(why), detail, real: W::new(), id: None, files: Vec::new(), notes: Vec::new(), machine_safe: false }
     }
 }
+
+/// A note kept once per kind (the first program found of each kind names it).
+fn note_once(notes: &mut Vec<Note>, code: &'static str, detail: Option<String>) {
+    if !notes.iter().any(|(c, _)| *c == code) {
+        notes.push((code, detail));
+    }
+}
+
+/// The Null SID: no ACE and no owner is ever it (`others_cannot_swap`'s strict judge).
+const NO_ONE: &str = "S-1-0-0";
+
+/// The notes that say another account can change what the folder runs.
+const OTHERS_NOTES: &[&str] = &["writable_by_others", "owned_by_other", "above_writable_by_others", "program_writable_by_others", "program_owned_by_other"];
 
 /// A handle's identity: its volume's serial and its file id (FILE_ID_INFO).
 fn handle_id(h: &impl std::os::windows::io::AsRawHandle) -> Option<(u64, [u8; 16])> {
@@ -3395,21 +3513,38 @@ fn folders_down(v: &[u16]) -> Vec<W> {
 /// folder holds, or swap it: the folder itself (`BAD_ON_FOLDER`), every folder above it as it
 /// really is and as it was named (`BAD_ABOVE`, a drive's root `BAD_ON_ROOT`, a junction on the
 /// way `BAD_ON_JUNCTION` too), each opened as itself and judged by its own owner and DACL, the
-/// folder itself proved to be the one walked (`target`). Err: the reason, and Windows' words.
-fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16])>) -> Result<(), (&'static str, Option<String>)> {
-    let me = env::sys::user_sid();
+/// folder itself proved to be the one walked (`target`). Every step is looked at (PATHP-N-2): what
+/// each says is collected as notes (the first of each kind), and the target's identity proof
+/// always runs. Err only when the folder is not the one walked (`changed`), or cannot be opened to
+/// prove it (`unknown_folder`, Windows' words).
+fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16])>, strict: bool) -> Result<Vec<Note>, (&'static str, Option<String>)> {
+    // `strict` (PATHP-N-5, Machine PATH): this account counts as anyone else too, so only SYSTEM,
+    // Administrators and TrustedInstaller may own or change the folder, a folder above it or a
+    // junction on the way (NO_ONE is the Null SID: no ACE and no owner is ever it).
+    let me = if strict { NO_ONE.to_string() } else { env::sys::user_sid() };
+    let mut notes: Vec<Note> = Vec::new();
     if me.is_empty() {
-        return Err(("not_checked", None));
+        note_once(&mut notes, "not_checked", None);
     }
     let mut seen: Vec<(u64, [u8; 16])> = Vec::new();
     let real_steps = folders_down(real);
     let last_real = real_steps.len().saturating_sub(1);
     let steps: Vec<(W, bool)> = real_steps.into_iter().enumerate().map(|(i, p)| (p, i == last_real)).chain(folders_down(typed).into_iter().map(|p| (p, false))).collect();
     for (p, is_target) in steps {
-        let h = open_itself(&p).map_err(|c| ("not_checked", Some(crate::host::code_words(c))))?;
+        let h = match open_itself(&p) {
+            Ok(h) => h,
+            Err(c) if is_target => return Err(("unknown_folder", Some(crate::host::code_words(c)))),
+            Err(c) => {
+                note_once(&mut notes, "not_checked", Some(crate::host::code_words(c)));
+                continue;
+            }
+        };
         let id = handle_id(&h);
         if is_target && id != target {
             return Err(("changed", None));
+        }
+        if me.is_empty() {
+            continue;
         }
         if let Some(i) = id {
             if seen.contains(&i) {
@@ -3427,13 +3562,19 @@ fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16]
         } else {
             BAD_ABOVE
         } | if junction { BAD_ON_JUNCTION } else { 0 };
-        let (owner, dacl) = security_of(&h).map_err(|c| ("not_checked", Some(crate::host::code_words(c))))?;
+        let (owner, dacl) = match security_of(&h) {
+            Ok(x) => x,
+            Err(c) => {
+                note_once(&mut notes, "not_checked", Some(crate::host::code_words(c)));
+                continue;
+            }
+        };
         let on_it = is_target || (id.is_some() && id == target);
         if let Some(why) = writers(owner.as_deref(), dacl.as_deref(), &me, bad, if on_it { BAD_ON_FILE } else { 0 }) {
-            return Err((if on_it { why } else { "above_writable_by_others" }, None));
+            note_once(&mut notes, if on_it { why } else { "above_writable_by_others" }, None);
         }
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// What a folder to be added to PATH is, from this PC (`Services::folder`), for a path the judge
@@ -3463,7 +3604,7 @@ pub fn judge_folder(c: &Checked) -> Folder {
     let Some(held) = walked.folder().filter(|_| walked.steps_unseen() == 0) else { return Folder::refused("unknown_folder", None) };
     let real = wide::of_os(walked.as_path().as_os_str());
     let id = handle_id(held);
-    let refused = |why: &'static str, detail: Option<String>| Folder { verdict: Err(why), detail, real: real.clone(), id, files: Vec::new() };
+    let refused = |why: &'static str, detail: Option<String>| Folder { verdict: Err(why), detail, real: real.clone(), id, files: Vec::new(), notes: Vec::new(), machine_safe: false };
     // A drive letter's path only: a volume mounted in a folder answers `\\?\Volume{...}\...`,
     // whose drive is not judged here (PATHW-N-4).
     if real.len() < 7 || !(real[4] < 128 && (real[4] as u8).is_ascii_alphabetic() && real[5] == wide::COLON && real[6] == wide::BACKSLASH) {
@@ -3479,19 +3620,41 @@ pub fn judge_folder(c: &Checked) -> Folder {
     if crate::portable::on_removable(&wide::path(&real[4..])) {
         return refused("removable_drive", None);
     }
-    if let Err((why, detail)) = others_cannot_swap(&verbatim_units(c), &real, id) {
-        return refused(why, detail);
+    // Who else may change it is told, not refused (the parity round, 2026-11-25: the window adds
+    // such a folder without a word); only a folder that is no longer the one walked is refused.
+    let mut notes: Vec<Note> = Vec::new();
+    match others_cannot_swap(&verbatim_units(c), &real, id, false) {
+        Ok(found) => {
+            for (why, detail) in found {
+                note_once(&mut notes, why, detail);
+            }
+        }
+        Err((why, detail)) => return refused(why, detail),
     }
-    let listing = match guard::list_at(held, LIST_CAP) {
-        Ok(l) if !l.cut => l,
-        Ok(_) => return refused("not_checked", None),
-        Err(guard::AtError::Io(e)) => return refused("not_checked", Some(core::os_words(&e))),
-        Err(e) => return refused("not_checked", Some(e.word().to_string())),
+    // PATHP-N-5: whether no account but SYSTEM, Administrators and TrustedInstaller can change it
+    // or re-point the way to it (what Machine PATH needs: `machine_unsafe`).
+    let machine_safe = matches!(others_cannot_swap(&verbatim_units(c), &real, id, true), Ok(n) if n.is_empty());
+    let files = match guard::list_at(held, LIST_CAP) {
+        Ok(listing) => {
+            if listing.cut {
+                note_once(&mut notes, "not_checked", Some("too_many_entries".into()));
+            }
+            let (files, inside) = judge_inside(held, &listing, command_deadline());
+            for (why, detail) in inside {
+                note_once(&mut notes, why, detail);
+            }
+            files
+        }
+        Err(guard::AtError::Io(e)) => {
+            note_once(&mut notes, "not_checked", Some(core::os_words(&e)));
+            Vec::new()
+        }
+        Err(e) => {
+            note_once(&mut notes, "not_checked", Some(e.word().to_string()));
+            Vec::new()
+        }
     };
-    match judge_inside(held, &listing, command_deadline()) {
-        Ok(files) => Folder { verdict: Ok(()), detail: None, real, id, files },
-        Err((why, detail)) => refused(why, detail),
-    }
+    Folder { verdict: Ok(()), detail: None, real, id, files, notes, machine_safe }
 }
 
 /// How long one command may spend judging what is inside the folders it adds (every program and
@@ -3559,41 +3722,57 @@ fn open_for_security(folder: &guard::Held, name: &OsStr) -> Result<std::fs::File
     Ok(file)
 }
 
-/// What is inside a folder to be added to PATH, judged (PATHW-N-3): no link (a file or a folder
-/// that leads elsewhere: what runs from here would not be what was judged), at most
-/// `PROGRAMS_MAX` program files, and each of them, opened as itself by the folder's handle (never
-/// through a link), owned and writable only by this account, SYSTEM, Administrators or
-/// TrustedInstaller (a program another account may rewrite is the same as one it planted). The
-/// names of what is not a folder, or the reason and Windows' words (or the program's name).
-pub fn judge_inside(held: &guard::Held, listing: &guard::Listing, deadline: std::time::Instant) -> Result<Vec<W>, (&'static str, Option<String>)> {
-    if listing.entries.iter().any(|e| e.is_link()) {
-        return Err(("link_inside", None));
+/// What is inside a folder to be added to PATH (PATHW-N-3), told, never refused (the parity
+/// round, 2026-11-25): links in it (a file or a folder that leads elsewhere: what runs from there
+/// can be re-pointed by whoever owns the link; their names, the first 10), more than
+/// `PROGRAMS_MAX` program files (then none is judged one by one), and each program, opened as
+/// itself by the folder's handle (never through a link), owned or writable by an account other
+/// than this one, SYSTEM, Administrators or TrustedInstaller (the first of each kind named);
+/// judging cut short at the deadline or by a file that could not be looked at (`not_checked`).
+/// The names of what is not a folder, and the notes.
+pub fn judge_inside(held: &guard::Held, listing: &guard::Listing, deadline: std::time::Instant) -> (Vec<W>, Vec<Note>) {
+    let mut notes: Vec<Note> = Vec::new();
+    let links: Vec<String> = listing.entries.iter().filter(|e| e.is_link()).map(|e| crate::text::clean_max(&wide::lossy(&wide::of_os(&e.name)), 80)).collect();
+    if !links.is_empty() {
+        let shown: Vec<&str> = links.iter().take(10).map(String::as_str).collect();
+        notes.push(("link_inside", Some(shown.join(", "))));
     }
     let files: Vec<W> = listing.entries.iter().filter(|e| !e.is_folder()).map(|e| wide::of_os(&e.name)).collect();
     let exts = program_exts();
     let programs: Vec<&W> = files.iter().filter(|n| wide::extension(n).is_some_and(|e| exts.iter().any(|x| wide::eq_ic(x, e)))).collect();
     if programs.len() > PROGRAMS_MAX {
-        return Err(("too_many_programs", None));
+        notes.push(("too_many_programs", None));
+        return (files, notes);
     }
     let me = env::sys::user_sid();
     for name in programs {
         if std::time::Instant::now() >= deadline {
-            return Err(("not_checked", Some("deadline".into())));
+            note_once(&mut notes, "not_checked", Some("deadline".into()));
+            break;
         }
         let file = match open_for_security(held, &wide::os(name)) {
             Ok(f) => f,
-            Err("missing") => continue,
-            Err("link") => return Err(("link_inside", None)),
-            Err(why) => return Err(("not_checked", Some(why.to_string()))),
+            // A link is told above; a file gone meanwhile is not there.
+            Err("missing" | "link") => continue,
+            Err(why) => {
+                note_once(&mut notes, "not_checked", Some(why.to_string()));
+                continue;
+            }
         };
-        let (owner, dacl) = security_of(&file).map_err(|c| ("not_checked", Some(crate::host::code_words(c))))?;
+        let (owner, dacl) = match security_of(&file) {
+            Ok(x) => x,
+            Err(c) => {
+                note_once(&mut notes, "not_checked", Some(crate::host::code_words(c)));
+                continue;
+            }
+        };
         match writers(owner.as_deref(), dacl.as_deref(), &me, BAD_ON_FILE, 0) {
             None => {}
-            Some("owned_by_other") => return Err(("program_owned_by_other", Some(wide::lossy(name)))),
-            Some(_) => return Err(("program_writable_by_others", Some(wide::lossy(name)))),
+            Some("owned_by_other") => note_once(&mut notes, "program_owned_by_other", Some(wide::lossy(name))),
+            Some(_) => note_once(&mut notes, "program_writable_by_others", Some(wide::lossy(name))),
         }
     }
-    Ok(files)
+    (files, notes)
 }
 
 /// The most program files and DLLs of one folder judged one by one (together); a folder with
@@ -3718,8 +3897,14 @@ fn shadowed(files: &[W], windows: &[W], exts: &[W]) -> Vec<String> {
 
 /// A value's SHA-256 (of its UTF-16 units, little-endian), as hex: BCrypt's, on its pseudo-handle.
 pub fn sha256_units(units: &[u16]) -> String {
-    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
     let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    sha256_bytes(&bytes)
+}
+
+/// The SHA-256 of bytes (a plan file's, for its binding), lower-case hex; empty when Windows'
+/// hash fails (then nothing binds it).
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
     let mut out = [0u8; 32];
     // SAFETY: the pseudo-handle, no secret, the input and a 32-byte output (SHA-256's size).
     let s = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, bytes.as_ptr() as _, bytes.len() as u32, out.as_mut_ptr(), 32) };
@@ -4016,6 +4201,8 @@ struct RowOut {
     /// folder's that now win over a later folder's, a removed or moved one's that a later folder
     /// now runs.
     wins: Vec<String>,
+    /// What is told about an added folder (of `ADDED_NOTE_VALUES`): never a refusal.
+    notes: Vec<&'static str>,
 }
 
 /// The entries of the new value (`items`, of type `kind`) that the value now (`old`, of type
@@ -4034,13 +4221,14 @@ fn put_back(old: &[W], old_kind: env::Kind, items: &[Item], kind: env::Kind, exp
     out
 }
 
-/// One step of a plan judged (`work_out`, and `undo` for what it puts back): a folder `--add`
-/// names by every rule (the window's own entry rule, the text rules, not already in the value:
-/// `present`, then `judge_entry`); an entry put back from the journal by the same (one written
-/// with a variable, by its expansion); a moved entry and one Clean changed by its expansion. The
-/// rest is not judged.
+/// One step of a plan judged (`work_out`): only a folder `--add` names, an entry new to the value
+/// (the parity round, 2026-11-25): the window's own entry rule, the text rules, not already in the
+/// value (`present`), then `judge_entry`; one written with a variable (`%USERPROFILE%\bin`) by
+/// what it expands to now, in a value whose type expands it (stored as typed). A moved entry, one
+/// Clean changed and an entry a restore puts back are already the person's PATH (or were): the
+/// window moves, cleans and restores them without judging, and so does this.
 fn judge_draft(s: &Services, judge: &Judge, d: &Draft, present: &dyn Fn(&W) -> bool, kind: env::Kind, windows: Option<&[W]>, exts: &[W]) -> Judged {
-    let refused = |why: &'static str| (Err(why), Vec::new(), None, None);
+    let refused = |why: &'static str| (Err(why), Vec::new(), None, None, Vec::new());
     let by_expansion = |entry: &W| -> Result<(W, W), &'static str> {
         let exp = if kind == env::Kind::ExpandSz { s.pc.expand(entry) } else { entry.clone() };
         match folder_text(&exp) {
@@ -4050,22 +4238,28 @@ fn judge_draft(s: &Services, judge: &Judge, d: &Draft, present: &dyn Fn(&W) -> b
         }
     };
     let judged = match d.action {
-        "add" if d.journaled && d.entry.contains(&wide::PERCENT) => by_expansion(&d.entry),
-        "add" => {
+        "add" if !d.journaled => {
             let Ok(t) = crate::input::folder(&d.entry, &|_| false).and_then(|t| if t == d.entry { Ok(t) } else { Err(String::new()) }) else { return refused("not_a_folder_name") };
             if t.len() > FOLDER_MAX {
                 return refused("too_long");
             }
-            if let Some(r) = folder_text(&t) {
-                return refused(r);
-            }
-            if !d.journaled && present(&t) {
+            let (path, typed) = if t.contains(&wide::PERCENT) {
+                match by_expansion(&t) {
+                    Ok(x) => x,
+                    Err(r) => return refused(r),
+                }
+            } else {
+                if let Some(r) = folder_text(&t) {
+                    return refused(r);
+                }
+                (t.clone(), t)
+            };
+            if present(&path) {
                 return refused("already_there");
             }
-            Ok((t.clone(), t))
+            Ok((path, typed))
         }
-        "move" | "clean" => by_expansion(&d.entry),
-        _ => return (Ok(()), Vec::new(), None, None),
+        _ => return (Ok(()), Vec::new(), None, None, Vec::new()),
     };
     match judged {
         Err(r) => refused(r),
@@ -4163,39 +4357,50 @@ fn folder_text(t: &[u16]) -> Option<&'static str> {
     None
 }
 
-/// A judged entry: the verdict, the Windows commands it would shadow, Windows' words, the folder
-/// as judged.
-type Judged = (Result<(), &'static str>, Vec<String>, Option<String>, Option<SavedFolder>);
+/// A judged entry: the verdict, the Windows commands it would shadow, Windows' words (or the
+/// notes' details), the folder as judged, and what is told about a folder that may be added (of
+/// `ADDED_NOTE_VALUES`).
+type Judged = (Result<(), &'static str>, Vec<String>, Option<String>, Option<SavedFolder>, Vec<&'static str>);
 
-/// A folder to be added (or an entry moved or cleaned, by its expansion) judged by every rule:
-/// the judge's (the path rule, no part ending in a dot or space, the walk to it: `Judge::check`),
-/// the folder's (`Services::folder`), not a Temp or Downloads folder, no program named as one of
-/// Windows' own commands (`windows`: None when those could not be listed, so nothing is judged
-/// fine). The verdict, the shadowed names, Windows' words and the folder as judged.
+/// A folder to be added judged by the rules that stay (the parity round, 2026-11-25): the judge's
+/// (the path rule, no part ending in a dot or space, the walk to it: `Judge::check`), the folder's
+/// (`Services::folder`: there, a folder, on this PC's own fixed disk, reached without a symbolic
+/// link, the very folder walked), not a Temp or Downloads folder. What the window adds without a
+/// word is told instead: the folder's notes (another account can write it, links in it...), and
+/// the programs it holds named as Windows' own commands (`shadows`, note `shadows_windows`;
+/// `windows`: None when those could not be listed: note `not_checked`). The verdict, the shadowed
+/// names, the details, the folder as judged and the notes.
 fn judge_entry(s: &Services, judge: &Judge, path: &[u16], typed: &[u16], windows: Option<&[W]>, exts: &[W]) -> Judged {
     let c = match judge.check_full(path) {
         Ok(c) => c,
-        Err((why, code)) => return (Err(why), Vec::new(), code.map(crate::host::code_words), None),
+        Err((why, code)) => return (Err(why), Vec::new(), code.map(crate::host::code_words), None, Vec::new()),
     };
     // A Temp or Downloads folder by its name first (nothing more about it matters), then by
     // where it really is once walked.
     if in_no_go(&s.no_go, &[path, &verbatim_units(&c)]) {
-        return (Err("temp_or_downloads"), Vec::new(), None, None);
+        return (Err("temp_or_downloads"), Vec::new(), None, None, Vec::new());
     }
     let f = (s.folder)(&c);
     let saved = Some(SavedFolder { entry: typed.to_vec(), real: f.real.clone(), id: f.id });
     if let Err(why) = f.verdict {
-        return (Err(why), Vec::new(), f.detail, saved);
+        return (Err(why), Vec::new(), f.detail, saved, Vec::new());
     }
     if in_no_go(&s.no_go, &[path, &f.real]) {
-        return (Err("temp_or_downloads"), Vec::new(), None, saved);
+        return (Err("temp_or_downloads"), Vec::new(), None, saved, Vec::new());
     }
-    let Some(windows) = windows else { return (Err("not_checked"), Vec::new(), None, saved) };
-    let hits = shadowed(&f.files, windows, exts);
+    let mut notes = f.notes.clone();
+    let hits = match windows {
+        Some(windows) => shadowed(&f.files, windows, exts),
+        None => {
+            note_once(&mut notes, "not_checked", Some("windows_commands".into()));
+            Vec::new()
+        }
+    };
     if !hits.is_empty() {
-        return (Err("shadows_windows"), hits, None, saved);
+        note_once(&mut notes, "shadows_windows", None);
     }
-    (Ok(()), Vec::new(), None, saved)
+    let details: Vec<String> = notes.iter().filter_map(|(code, d)| d.as_ref().map(|d| format!("{code}: {d}"))).collect();
+    (Ok(()), hits, (!details.is_empty()).then(|| details.join("; ")), saved, notes.into_iter().map(|(code, _)| code).collect())
 }
 
 /// What makes two findings the same one, before and after a change (PATHW-N-5): its code (its
@@ -4261,9 +4466,11 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
     let expand_as = |kind: env::Kind, t: &[u16]| if kind == env::Kind::ExpandSz { s.pc.expand(t) } else { t.to_vec() };
     // Facts of every entry of both hives and of the planned value, read once through the judge.
     let sys: Arc<dyn System> = Arc::new(Reader::new(s.pc.clone(), reader.judge.clone(), s.file.clone(), s.may_read.clone()));
-    let facts_cache: Mutex<HashMap<W, Option<Facts>>> = Mutex::new(HashMap::new());
+    // Keyed by the folder AND which PATH (PATHP-N-5): who may write a folder is worked out for
+    // Machine PATH only (`fsprobe::facts`), so a User PATH read must never stand in for it.
+    let facts_cache: Mutex<HashMap<(W, bool), Option<Facts>>> = Mutex::new(HashMap::new());
     let facts = |expanded: &W, machine: bool| -> Option<Facts> {
-        let k = env::norm(expanded);
+        let k = (env::norm(expanded), machine);
         if let Some(f) = facts_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&k) {
             return f.clone();
         }
@@ -4283,11 +4490,21 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
                 return Err(Failure::refused("That change is not a done change of this PATH, so it has no version to go back to.", "not_done").with_value(OsStr::new(&id.to_string())));
             };
             let target = a.to_env();
+            // PATHP-N-1 (b): a Machine PATH version is taken only from a change the helper made
+            // itself: its admin-only record of that change wrote exactly this value (the journal is
+            // in a folder any program of the account can write). Checked where Machine PATH is
+            // changed (an elevated shell); a plan that is only shown needs no source.
+            if hive == Hive::Machine && machine_here(s) {
+                let wrote = crate::journal::record_id(&e).zip(s.machine.as_ref()).map(|(rid, m)| m.record(&rid));
+                if !matches!(wrote, Some(Ok(Some(rec))) if rec.after == target.raw) {
+                    return Err(Failure::refused("That Machine PATH version has no record of the administrator step's that it wrote exactly this value, so it is not restored.", "no_record").with_value(OsStr::new(&id.to_string())));
+                }
+            }
             let list: Vec<W> = if target.raw.is_empty() { Vec::new() } else { wide::split_semi(&target.raw) };
             let items: Vec<Item> = list.iter().enumerate().map(|(i, t)| Item { id: i, orig: None, text: t.clone() }).collect();
-            // The value it writes keeps User PATH's type as it is now (PATHW-N-7); every entry it
-            // adds to the value now is judged as an added folder (PATHW-N-1: it is an ordinary
-            // plan, never a way around --add's rules).
+            // The value it writes keeps the PATH's type as it is now (PATHW-N-7). The entries it
+            // puts back are rows, not judged for User PATH (the person's own record, as the
+            // window's Restore); for Machine PATH every one is judged by `machine_unsafe` below.
             let kind = kind_now.map(|k| k.restored()).unwrap_or(env::Kind::ExpandSz);
             let mut drafts = vec![Draft { action: "restore", item: usize::MAX, entry: w(&id.to_string()), from: None, journaled: false }];
             drafts.extend(put_back(&entries, kind_now.unwrap_or(kind), &items, kind, &expand_as));
@@ -4328,10 +4545,10 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
     if unchanged {
         why.push("no_change");
     }
-    // The folders: every added folder by every rule; a moved entry, and one Clean changed, by its
-    // expansion (the text rules are for what is typed here).
+    // The folders: every folder --add names, by the rules that stay (moved, cleaned and restored
+    // entries are not judged: the window does not judge them either).
     let judge = reader.judge.clone();
-    let windows_list: Option<Vec<W>> = if drafts.iter().any(|d| matches!(d.action, "add" | "move" | "clean")) { (s.windows)() } else { Some(Vec::new()) };
+    let windows_list: Option<Vec<W>> = if drafts.iter().any(|d| d.action == "add" && !d.journaled) { (s.windows)() } else { Some(Vec::new()) };
     let pathext = pathext_u.value().or(pathext_m.value()).map(|v| crate::resolve::pathext_list(&v.raw)).unwrap_or_default();
     let mut exts: Vec<W> = pathext;
     exts.extend([w(".EXE"), w(".COM")]);
@@ -4340,11 +4557,22 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
     let mut folders = Vec::new();
     let present = |t: &W| entries.iter().any(|x| !x.is_empty() && env::same(&expand_as(kind_after, x), t));
     for d in drafts {
-        let (verdict, shadows, detail, folder) = judge_draft(s, &judge, &d, &present, kind_after, windows_list.as_deref(), &exts);
+        let (verdict, shadows, detail, folder, notes) = judge_draft(s, &judge, &d, &present, kind_after, windows_list.as_deref(), &exts);
         if let Some(f) = &folder {
             folders.push(f.clone());
         }
-        rows.push(RowOut { to: if d.action == "restore" { None } else { to_of(d.item) }, verdict, shadows, detail, folder, wins: Vec::new(), draft: d });
+        rows.push(RowOut { to: if d.action == "restore" { None } else { to_of(d.item) }, verdict, shadows, detail, folder, wins: Vec::new(), notes, draft: d });
+    }
+    // PATHP-N-1 (c): what a Machine PATH change adds or puts back is judged for every account's
+    // and service's sake, whatever brought it (add, restore).
+    if hive == Hive::Machine {
+        let bad = machine_unsafe(s, &judge, &entries, kind_now.unwrap_or(kind_after), &after);
+        if !bad.is_empty() {
+            for r in rows.iter_mut().filter(|r| r.draft.action == "add" && r.verdict.is_ok() && bad.contains(&wide::lossy(&r.draft.entry))) {
+                r.verdict = Err("machine_unsafe");
+            }
+            why.push("machine_unsafe");
+        }
     }
     if rows.iter().any(|r| r.verdict.is_err()) {
         why.push("not_allowed");
@@ -4391,11 +4619,76 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
         why.push("new_danger");
     }
     if hive == Hive::Machine {
-        why.insert(0, "needs_admin");
+        // The helper's own rules for a new Machine PATH (`helper::check_new`: not empty, System32
+        // in it), as its job will hold it to.
+        match crate::helper::check_new(&after.raw, &PlannedMachine { sys32: s32.clone(), s }) {
+            Some(crate::helper::Reason::Empty) => why.push("empty"),
+            Some(crate::helper::Reason::NoSystem32) => why.push("no_system32"),
+            _ => {}
+        }
+        // Done here only from a shell already elevated (the helper's job in this process); else
+        // it needs administrator rights (VibePath's window asks for them).
+        if !machine_here(s) {
+            why.insert(0, "needs_admin");
+        }
     }
     let old: Vec<W> = entries.clone();
     let diff = crate::editor::diff(&old, &new_entries);
     Ok(Worked { before, after, rows, why, findings, diff, merged: after_report.merged_len, folders })
+}
+
+/// Machine PATH as a plan judges a new value by the helper's rules (`helper::check_new`): this
+/// PC's System32 and the expansion as the plan reads it. Never read or written through this.
+struct PlannedMachine<'a> {
+    sys32: W,
+    s: &'a Services,
+}
+
+impl crate::helper::MachinePath for PlannedMachine<'_> {
+    fn read(&self) -> Read {
+        Read::Error("not read here".into())
+    }
+    fn write(&self, _raw: &[u16], _kind: env::Kind) -> Result<(), u32> {
+        Err(5)
+    }
+    fn system32(&self) -> W {
+        self.sys32.clone()
+    }
+    fn expand(&self, raw: &[u16]) -> W {
+        self.s.pc.expand(raw)
+    }
+}
+
+/// Whether Machine PATH is changed here: the shell is already elevated (LOOSEN Q5: the companion
+/// never raises itself) and this build has the helper's job to run in this process (a shipped
+/// build; a dev-hooks build and the tests without one never write Machine PATH).
+fn machine_here(s: &Services) -> bool {
+    s.elevated == Some(true) && s.machine.is_some()
+}
+
+/// PATHP-N-1 (c): the entries a Machine PATH change would add or put back (the new value's entries
+/// the value now does not have: an add, a restore, the undo of a remove), each judged for what
+/// protects every account and every service that searches Machine PATH: written out in full, on
+/// this PC's own fixed disks, not a share, a device path or a removable drive, not behind a
+/// symbolic link (`folder_text`, the judge's walk, then the folder's own verdict). A refusal here
+/// is hijack protection, not a caller limit. The entries that fail, as stored.
+fn machine_unsafe(s: &Services, judge: &Judge, old: &[W], old_kind: env::Kind, new: &env::Value) -> Vec<String> {
+    let expand_as = |kind: env::Kind, t: &[u16]| if kind == env::Kind::ExpandSz { s.pc.expand(t) } else { t.to_vec() };
+    let items: Vec<Item> = if new.raw.is_empty() { Vec::new() } else { wide::split_semi(&new.raw).into_iter().enumerate().map(|(i, t)| Item { id: i, orig: None, text: t }).collect() };
+    put_back(old, old_kind, &items, new.kind, &expand_as)
+        .into_iter()
+        .filter(|d| {
+            let exp = expand_as(new.kind, &d.entry);
+            // PATHP-N-5: and only SYSTEM, Administrators and TrustedInstaller can change it, a
+            // folder above it, or a junction on the way (`Folder::machine_safe`).
+            let safe = !exp.contains(&wide::PERCENT) && folder_text(&exp).is_none() && judge.check_full(&exp).is_ok_and(|c| {
+                let f = (s.folder)(&c);
+                f.verdict.is_ok() && f.machine_safe
+            });
+            !safe
+        })
+        .map(|d| wide::lossy(&d.entry))
+        .collect()
 }
 
 /// A value as a plan's document gives it: exact for User PATH, other accounts' profile folder
@@ -4431,7 +4724,9 @@ fn plan_cmd(hive: Hive, edits: &Edits, private: bool, s: &Services) -> Result<J,
     let expand = |r: &[u16]| s.pc.expand(r);
     let sh = Shown::new(&s.accounts, private, &expand);
     let mut id: Option<String> = None;
-    if hive == Hive::User {
+    // Saved for apply: a User PATH plan, and a Machine PATH plan from a shell already elevated.
+    let saved = hive == Hive::User || machine_here(s);
+    if saved {
         let plans = plans_folder(s, true)?.ok_or_else(|| Failure::refused("VibePath's own folder for plans could not be used, so nothing was changed.", "plan_place"))?;
         prune_plans(&plans, now);
         let mut ms = now;
@@ -4439,10 +4734,21 @@ fn plan_cmd(hive: Hive, edits: &Edits, private: bool, s: &Services) -> Result<J,
             // SAFETY: a plain query of this process's id.
             let pid = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
             let candidate = format!("{:015}-{:05}", ms.max(0), pid % 100_000);
-            let file = PlanFile { app: APP.name.into(), contract: core::CONTRACT, id: candidate.clone(), made: now.div_euclid(1000), key: key.clone(), hive: "user".into(), ready: wk.ready(), edits: edits.clone(), before: wk.before.value().map(Saved::of), after: Saved::of(&wk.after), folders: wk.folders.clone(), route: s.route.name.clone() };
+            let file = PlanFile { app: APP.name.into(), contract: core::CONTRACT, id: candidate.clone(), made: now.div_euclid(1000), key: key.clone(), hive: crate::journal::hive_key(hive).into(), ready: wk.ready(), edits: edits.clone(), before: wk.before.value().map(Saved::of), after: Saved::of(&wk.after), folders: wk.folders.clone(), route: s.route.name.clone() };
             let body = serde_json::to_vec_pretty(&file).map_err(|_| Failure::new("io", "The plan could not be saved, so nothing was changed."))?;
             match plans.write(&format!("{candidate}.json"), &body, false) {
                 Ok(()) => {
+                    // PATHP-N-1: a Machine PATH plan is bound in the helper's admin-only store (its
+                    // id, the SHA-256 of these exact bytes, the time): an elevated apply takes only
+                    // a Machine PATH plan whose file is exactly the one bound, so no program of the
+                    // account can write one (nor turn a User PATH plan into one).
+                    if hive == Hive::Machine
+                        && let Some(m) = &s.machine
+                        && let Err(e) = m.plans().bind_plan(&candidate, &sha256_bytes(&body), now.div_euclid(1000))
+                    {
+                        let _ = guard::delete_at(plans.held(), OsStr::new(&format!("{candidate}.json")));
+                        return Err(Failure::refused("The Machine PATH plan could not be bound in VibePath's administrator-only records, so nothing was planned.", "plan_unbound").with_detail(crate::text::clean_max(&e, 200)));
+                    }
                     id = Some(candidate);
                     break;
                 }
@@ -4463,6 +4769,11 @@ fn plan_cmd(hive: Hive, edits: &Edits, private: bool, s: &Services) -> Result<J,
         .map(|r| {
             let shown = sh.entry(&r.draft.entry, exact);
             let mut o = obj! { "action" => r.draft.action, "entry" => shown.0, "from" => r.draft.from, "to" => r.to, "allowed" => r.verdict.is_ok(), "reason" => r.verdict.err() };
+            // A folder judged and allowed: what is told about it (never a refusal).
+            if r.verdict.is_ok() && r.folder.is_some() {
+                o.set("others_can_write", r.notes.iter().any(|n| OTHERS_NOTES.contains(n)));
+                o.set("notes", J::Arr(r.notes.iter().map(|n| J::from(*n)).collect()));
+            }
             if !r.shadows.is_empty() {
                 o.set("shadows", J::Arr(r.shadows.iter().take(LIST_MAX).map(|n| J::from(n.as_str())).collect()));
             }
@@ -4487,14 +4798,19 @@ fn plan_cmd(hive: Hive, edits: &Edits, private: bool, s: &Services) -> Result<J,
     let diff: Vec<J> = wk.diff.iter().map(|d| obj! { "mark" => mark(d.mark), "entry" => sh.entry(&d.text, exact).0 }).collect();
     let (diff, diff_total, diff_cut) = core::cap_list(diff, DIFF_LIST_MAX);
     let change = crate::editor::summary(&wk.diff);
+    let which = hive.word();
     let mut summary = match (&id, wk.ready()) {
-        (Some(id), true) => format!("A plan for User PATH ({change}) is ready: apply {id} makes it so."),
-        (Some(id), false) => format!("A plan for User PATH ({change}) was saved as {id}, but it is not ready: apply would refuse it."),
-        (None, _) => format!("Machine PATH ({change}) is shown only: changing it needs administrator rights (VibePath's window)."),
+        (Some(id), true) => format!("A plan for {which} PATH ({change}) is ready: apply {id} makes it so."),
+        (Some(id), false) => format!("A plan for {which} PATH ({change}) was saved as {id}, but it is not ready: apply would refuse it."),
+        (None, _) => format!("Machine PATH ({change}) is shown only: changing it needs administrator rights (a shell started as administrator, or VibePath's window)."),
     };
     let refused = wk.rows.iter().filter(|r| r.verdict.is_err()).count();
     if refused > 0 {
         summary.push_str(&format!(" {} not allowed here.", crate::text::count(refused, "row is", "rows are")));
+    }
+    let others = wk.rows.iter().filter(|r| r.verdict.is_ok() && r.notes.iter().any(|n| OTHERS_NOTES.contains(n))).count();
+    if others > 0 {
+        summary.push_str(&format!(" {} a folder other accounts can change (see notes).", crate::text::count(others, "row adds", "rows add")));
     }
     let mut moved_names: Vec<&String> = wk.rows.iter().flat_map(|r| r.wins.iter()).collect();
     moved_names.sort();
@@ -4506,7 +4822,7 @@ fn plan_cmd(hive: Hive, edits: &Edits, private: bool, s: &Services) -> Result<J,
     let mut result = J::result(
         summary,
         vec![
-            ("plan", obj! { "id" => id.clone(), "hive" => hive_word(hive), "ready" => wk.ready(), "route" => if hive == Hive::User { "here" } else { "needs_admin" }, "why" => J::Arr(wk.why.iter().map(|w| J::from(*w)).collect()), "expires_at" => expires }),
+            ("plan", obj! { "id" => id.clone(), "hive" => hive_word(hive), "ready" => wk.ready(), "route" => if saved { "here" } else { "needs_admin" }, "elevated" => hive == Hive::Machine && saved, "why" => J::Arr(wk.why.iter().map(|w| J::from(*w)).collect()), "expires_at" => expires }),
             ("before", plan_value(wk.before.value(), exact, &sh)),
             ("after", plan_value(Some(&wk.after), exact, &sh)),
             ("rows", J::Arr(rows)),
@@ -4556,11 +4872,12 @@ fn dev_pause(step: &str) {
     let _ = step;
 }
 
-/// Every pending User PATH entry of `key` whose program is gone, settled by what User PATH holds
+/// Every pending entry of `key` for `hive` whose program is gone, settled by what that PATH holds
 /// now (`live`): done when it holds the entry's after, failed (not done) when its before, unknown
 /// otherwise; each through `Journal::settle_orphan` (only while still pending in this fresh read
-/// and its owner gone). The ids settled.
-fn settle_orphans(j: &mut crate::journal::Journal, key: &str, live: &Read) -> Vec<u64> {
+/// and its owner gone). The ids settled. (A Machine PATH entry settled as done keeps no helper
+/// record id: its Undo is refused, never guessed.)
+fn settle_orphans(j: &mut crate::journal::Journal, key: &str, hive: Hive, live: &Read) -> Vec<u64> {
     let holds = |v: Option<&crate::journal::Value>| match (v, live) {
         (Some(x), Read::Value(now)) => x.equals(now),
         (None, Read::Missing) => true,
@@ -4570,13 +4887,14 @@ fn settle_orphans(j: &mut crate::journal::Journal, key: &str, live: &Read) -> Ve
     if matches!(live, Read::Error(_)) {
         return out;
     }
-    for e in j.of(key).into_iter().filter(|e| e.state == "pending" && e.hive() == Some(Hive::User)) {
+    let which = hive.word();
+    for e in j.of(key).into_iter().filter(|e| e.state == "pending" && e.hive() == Some(hive)) {
         let (state, said) = if holds(e.after.as_ref()) {
-            ("done", "settled: User PATH held the new value")
+            ("done", format!("settled: {which} PATH held the new value"))
         } else if holds(e.before.as_ref()) {
-            ("failed", "settled: User PATH held the old value, so it was not done")
+            ("failed", format!("settled: {which} PATH held the old value, so it was not done"))
         } else {
-            ("unknown", "settled: User PATH held neither value")
+            ("unknown", format!("settled: {which} PATH held neither value"))
         };
         let note = if e.note.is_empty() { format!("{said} ({NOTE})") } else { format!("{}; {said} ({NOTE})", e.note) };
         let id = e.id;
@@ -4587,8 +4905,14 @@ fn settle_orphans(j: &mut crate::journal::Journal, key: &str, live: &Read) -> Ve
     out
 }
 
-/// One change of User PATH as apply and undo make it.
+/// One change of User PATH (or, from a shell already elevated, Machine PATH) as apply and undo
+/// make it.
 struct Change<'a> {
+    /// Which PATH.
+    hive: Hive,
+    /// An Undo of a Machine PATH change: the helper's own record of it (what the helper checks;
+    /// the journal's word alone never undoes Machine PATH).
+    record: Option<crate::records::Id>,
     /// What User PATH must still be (None: no value).
     expected: Option<env::Value>,
     /// What it becomes (None: removed: undo of a change that made it).
@@ -4629,28 +4953,40 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
     if !s.route.writes {
         return Err(Failure::refused("This development build changes User PATH only in its live-check stand-in, so nothing was changed.", "dev_seam"));
     }
+    let hive = c.hive;
+    // Machine PATH only from a shell already elevated, through the helper's own job; never a
+    // removal of it (the helper refuses an empty one).
+    let machine = match hive {
+        Hive::User => None,
+        Hive::Machine => match (&s.machine, machine_here(s), &c.new) {
+            (Some(m), true, Some(_)) => Some(m),
+            _ => return Err(Failure::refused("Machine PATH is changed only from a shell started as administrator (or in VibePath's window), so nothing was changed.", "needs_admin")),
+        },
+    };
+    let which = hive.word();
     let file = s.paths.local_data.join("journal.json");
     let me = crate::store_lock::Owner::me().ok_or_else(|| Failure::new("io", "This program's start could not be read, so its change could not be recorded and nothing was changed."))?;
     // 3. The first change on this PC: the original value as a .reg copy, never replaced.
     if let Some(orig) = &c.expected {
         let mut parts = key.split('|');
-        let name = crate::journal::original_name(Hive::User, parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        let dir = guard::own_folder(&s.paths.local_data, &[], true).map_err(|r| Failure::refused("The copy of the original User PATH could not be saved, so nothing was changed.", "original_copy").with_detail(r.word()))?;
-        match dir.write(&name, &crate::regfile::export(Hive::User, orig), false) {
+        let name = crate::journal::original_name(hive, parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let dir = guard::own_folder(&s.paths.local_data, &[], true).map_err(|r| Failure::refused(format!("The copy of the original {which} PATH could not be saved, so nothing was changed."), "original_copy").with_detail(r.word()))?;
+        match dir.write(&name, &crate::regfile::export(hive, orig), false) {
             Ok(()) | Err(guard::AtError::Exists) => {}
             Err(e) => {
                 let detail = if let guard::AtError::Io(io) = &e { core::os_words(io) } else { e.word().to_string() };
-                return Err(Failure::new("io", "The copy of the original User PATH could not be saved, so nothing was changed.").with_state("original_copy").with_path(&s.paths.local_data.join(&name)).with_detail(detail));
+                return Err(Failure::new("io", format!("The copy of the original {which} PATH could not be saved, so nothing was changed.")).with_state("original_copy").with_path(&s.paths.local_data.join(&name)).with_detail(detail));
             }
         }
     }
     // 2. The pending entry, its id chosen under the journal's lock from the file as it is then.
-    let live = s.pc.read(Hive::User, "Path");
+    let live_user = s.pc.read(Hive::User, "Path");
+    let live_machine = s.pc.read(Hive::Machine, "Path");
     let now = (s.now_ms)();
     let pending = crate::journal::Entry {
         id: 0,
         at: now.div_euclid(1000),
-        hive: "user".into(),
+        hive: crate::journal::hive_key(hive).into(),
         before: c.expected.as_ref().map(crate::journal::Value::of),
         after: c.new.as_ref().map(crate::journal::Value::of),
         state: "pending".into(),
@@ -4661,7 +4997,8 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
     };
     let required = c.requires_done;
     let id = crate::store_lock::update_locked::<crate::journal::Journal, u64, ()>(&file, s.wait, HISTORY_CAP, |j| {
-        settle_orphans(j, key, &live);
+        settle_orphans(j, key, Hive::User, &live_user);
+        settle_orphans(j, key, Hive::Machine, &live_machine);
         if let Some(r) = required
             && !j.of(key).iter().any(|e| e.id == r && e.state == "done")
         {
@@ -4671,8 +5008,16 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
     })
     .map_err(|r| journal_refused(&r, "so nothing was changed.", &file))?;
     let entry = crate::journal::Entry { id, owner: None, ..pending };
-    let finish = |state: &str, said: &str| -> Result<(), crate::store_lock::Refused<()>> {
-        let e = crate::journal::Entry { state: state.into(), note: if said.is_empty() { entry.note.clone() } else { format!("{}; {said}", entry.note) }, ..entry.clone() };
+    // The outcome; a Machine PATH change done also keeps the helper's record id (what its Undo
+    // names) and the value as the helper read it back.
+    let finish = |state: &str, said: &str, record: Option<String>, after: Option<&env::Value>| -> Result<(), crate::store_lock::Refused<()>> {
+        let e = crate::journal::Entry {
+            state: state.into(),
+            note: if said.is_empty() { entry.note.clone() } else { format!("{}; {said}", entry.note) },
+            record,
+            after: after.map(crate::journal::Value::of).or_else(|| entry.after.clone()),
+            ..entry.clone()
+        };
         let put = |j: &mut crate::journal::Journal| {
             j.put(key, e.clone());
             Ok::<(), ()>(())
@@ -4682,46 +5027,78 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
     if let Some((plans, plan)) = c.plan
         && let Err(e) = write_mark(plans, plan, "started", id)
     {
-        let _ = finish("failed", "not done: the plan could not be marked as applied");
+        let _ = finish("failed", "not done: the plan could not be marked as applied", None, None);
         let detail = if let guard::AtError::Io(io) = &e { core::os_words(io) } else { e.word().to_string() };
         return Ok(Made::NotDone(id, "plan_place", Some(detail)));
     }
     dev_pause("pending");
-    // User PATH once more right before the write (the registry has no compare-and-swap: this
+    // The value once more right before the write (the registry has no compare-and-swap: this
     // keeps the window short); another program's value meanwhile is never written over.
-    let again = s.pc.read(Hive::User, "Path");
+    let again = s.pc.read(hive, "Path");
     let still = match (&again, &c.expected) {
-        (Read::Value(v), Some(e)) => v == e && !s.pc.path_holds_more(Hive::User),
+        (Read::Value(v), Some(e)) => v == e && !s.pc.path_holds_more(hive),
         (Read::Missing, None) => true,
         _ => false,
     };
     if !still {
-        let _ = finish("failed", "not done: User PATH changed meanwhile");
+        let _ = finish("failed", &format!("not done: {which} PATH changed meanwhile"), None, None);
         return Ok(Made::NotDone(id, "changed", None));
     }
-    // 4-5. Write (the window's own write: the type given, nothing expanded), read back.
-    let wrote = match &c.new {
-        Some(v) => s.pc.write_user_path(&v.raw, v.kind),
-        None => s.pc.delete_user_path(),
-    };
-    if let Err(code) = wrote {
-        let words = crate::host::code_words(code);
-        let _ = finish("failed", &format!("User PATH could not be written ({words})"));
-        return Ok(Made::NotDone(id, "not_written", Some(words)));
-    }
-    dev_pause("written");
-    let back = s.pc.read(Hive::User, "Path");
-    let landed = match (&back, &c.new) {
-        (Read::Value(v), Some(n)) => v == n,
-        (Read::Missing, None) => true,
-        _ => false,
-    };
-    if !landed {
-        let _ = finish("failed", "User PATH read back differently: another program changed it at the same moment");
-        return Ok(Made::NotDone(id, "read_back", None));
+    let mut record: Option<String> = None;
+    let mut written: Option<env::Value> = None;
+    if let (Some(job), Some(new)) = (machine, &c.new) {
+        // 4-5. Machine PATH: the helper's own job (`helper::work`: its rules, its record of this
+        // change first, the write as REG_EXPAND_SZ or an Undo's recorded type, the read back),
+        // run in this elevated process; the answer as the window's `apply_job` takes it.
+        match job.change(&crate::helper::Request { expected: c.expected.clone(), new: new.raw.clone(), undo: c.record }) {
+            crate::helper::Answer::Done(after, rid) => {
+                record = Some(crate::records::hex(&rid));
+                written = after;
+            }
+            crate::helper::Answer::Refused(crate::helper::Reason::Changed, _) => {
+                let _ = finish("refused", crate::helper::Reason::Changed.words(), None, None);
+                return Ok(Made::NotDone(id, "changed", None));
+            }
+            crate::helper::Answer::Refused(r, _) => {
+                let _ = finish("refused", r.words(), None, None);
+                return Ok(Made::NotDone(id, "refused", Some(r.words().to_string())));
+            }
+            crate::helper::Answer::Failed(0, _) => {
+                let _ = finish("failed", "Machine PATH read back differently: another program changed it at the same moment", None, None);
+                return Ok(Made::NotDone(id, "read_back", None));
+            }
+            crate::helper::Answer::Failed(code, _) => {
+                let words = crate::host::code_words(code);
+                let _ = finish("failed", &format!("Machine PATH could not be written ({words})"), None, None);
+                return Ok(Made::NotDone(id, "not_written", Some(words)));
+            }
+        }
+        dev_pause("written");
+    } else {
+        // 4-5. User PATH: the window's own write (the type given, nothing expanded), read back.
+        let wrote = match &c.new {
+            Some(v) => s.pc.write_user_path(&v.raw, v.kind),
+            None => s.pc.delete_user_path(),
+        };
+        if let Err(code) = wrote {
+            let words = crate::host::code_words(code);
+            let _ = finish("failed", &format!("User PATH could not be written ({words})"), None, None);
+            return Ok(Made::NotDone(id, "not_written", Some(words)));
+        }
+        dev_pause("written");
+        let back = s.pc.read(Hive::User, "Path");
+        let landed = match (&back, &c.new) {
+            (Read::Value(v), Some(n)) => v == n,
+            (Read::Missing, None) => true,
+            _ => false,
+        };
+        if !landed {
+            let _ = finish("failed", "User PATH read back differently: another program changed it at the same moment", None, None);
+            return Ok(Made::NotDone(id, "read_back", None));
+        }
     }
     // 6. The outcome; then the plan's mark.
-    if let Err(r) = finish("done", "") {
+    if let Err(r) = finish("done", "", record, written.as_ref()) {
         return Ok(Made::Unrecorded(id, r.word()));
     }
     if let Some((plans, plan)) = c.plan {
@@ -4732,8 +5109,9 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
 
 /// The document of a change made (or not) by apply or undo: `key` names its object (`applied`,
 /// `undone`), `head` its own fields; the summary leads with what was changed.
-fn made_doc(s: &Services, made: Made, key: &str, head: Vec<(&str, J)>, what: &str) -> Outcome<J> {
-    let now = s.pc.read(Hive::User, "Path");
+fn made_doc(s: &Services, hive: Hive, made: Made, key: &str, head: Vec<(&str, J)>, what: &str) -> Outcome<J> {
+    let which = hive.word();
+    let now = s.pc.read(hive, "Path");
     let sha = now.value().map(|v| sha256_units(&v.raw));
     let mut o = J::obj(head);
     // apply: `entry` (this change) and `undo`; undo: `new_entry` (the way back), `entry` being the
@@ -4747,7 +5125,7 @@ fn made_doc(s: &Services, made: Made, key: &str, head: Vec<(&str, J)>, what: &st
             }
             o.set("state", "done");
             o.set("reason", J::Null);
-            (format!("User PATH changed: {what} (journal entry {id}; undo {id} goes back)."), None, Some(broadcast_after(s)))
+            (format!("{which} PATH changed: {what} (journal entry {id}; undo {id} goes back)."), None, Some(broadcast_after(s)))
         }
         Made::NotDone(id, why, detail) => {
             o.set(id_key, id);
@@ -4757,14 +5135,15 @@ fn made_doc(s: &Services, made: Made, key: &str, head: Vec<(&str, J)>, what: &st
             o.set("state", "not_done");
             o.set("reason", why);
             let mut f = match why {
-                "changed" | "read_back" => Failure::new("changed", "User PATH changed while the change was being made, so it was not made (the journal says so)."),
+                "changed" | "read_back" => Failure::new("changed", format!("{which} PATH changed while the change was being made, so it was not made (the journal says so).")),
                 "plan_place" => Failure::new("io", "The plan could not be marked as applied, so nothing was changed (the journal says so).").with_state("plan_place"),
-                _ => Failure::new("io", "User PATH could not be written, so nothing was changed (the journal says so)."),
+                "refused" => Failure::refused("The administrator step's own rules refused the change, so nothing was changed (the journal says so; detail says why).", "machine_refused"),
+                _ => Failure::new("io", format!("{which} PATH could not be written, so nothing was changed (the journal says so).")),
             };
             if let Some(d) = detail {
                 f = f.with_detail(d);
             }
-            (format!("User PATH was not changed: {what} was not made (journal entry {id} says so)."), Some(f), None)
+            (format!("{which} PATH was not changed: {what} was not made (journal entry {id} says so)."), Some(f), None)
         }
         Made::Unrecorded(id, word) => {
             o.set(id_key, id);
@@ -4774,8 +5153,12 @@ fn made_doc(s: &Services, made: Made, key: &str, head: Vec<(&str, J)>, what: &st
             o.set("state", "partial");
             o.set("reason", "outcome_not_written");
             (
-                format!("User PATH changed: {what}, but the journal could not be told it was done (entry {id} stays pending; the next apply or undo settles it as done, then undo {id} goes back)."),
-                Some(Failure::new("partial", "User PATH was changed, but its record could not be finished: the journal entry stays pending until the next apply or undo settles it.").with_detail(word)),
+                if hive == Hive::Machine {
+                    format!("Machine PATH changed: {what}, but the journal could not be told it was done (entry {id} stays pending; the next apply or undo settles it as done, without the administrator step's record, so undo cannot go back from it).")
+                } else {
+                    format!("User PATH changed: {what}, but the journal could not be told it was done (entry {id} stays pending; the next apply or undo settles it as done, then undo {id} goes back).")
+                },
+                Some(Failure::new("partial", format!("{which} PATH was changed, but its record could not be finished: the journal entry stays pending until the next apply or undo settles it.")).with_detail(word)),
                 Some(broadcast_after(s)),
             )
         }
@@ -4818,8 +5201,10 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         if plan.route != s.route.name {
             return Err(Failure::new("changed", "That plan was made for another User PATH (a development build's live-check stand-in, or the real one), so nothing was changed.").with_state("other_route"));
         }
-        if plan.hive != "user" {
-            return Err(Failure::refused("Machine PATH is changed only in VibePath's window: it needs administrator rights.", "needs_admin"));
+        // Machine PATH only from a shell already elevated (the helper's job in this process).
+        let hive = if plan.hive == "user" { Hive::User } else { Hive::Machine };
+        if hive == Hive::Machine && !machine_here(s) {
+            return Err(Failure::refused("Machine PATH is changed only from a shell started as administrator (or in VibePath's window): it needs administrator rights.", "needs_admin"));
         }
         let reader = s.reader();
         let key = crate::journal::key(&reader.machine_guid(), &reader.user_sid());
@@ -4857,8 +5242,18 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         }
         let note = format!("{base}{} ({})", plan.edits.restore.map(|r| format!(" restore {r}")).unwrap_or_default(), s.route.name);
         let (_dir, _change_lock) = change_lock(s)?;
-        let before = s.pc.read(Hive::User, "Path");
-        let hidden = matches!(before, Read::Value(_)) && s.pc.path_holds_more(Hive::User);
+        // PATHP-N-1: a Machine PATH plan is applied only when its file is exactly the one the
+        // elevated plan bound in the helper's admin-only store (taken: used once). A User PATH
+        // plan has no binding, so it can never become a Machine PATH apply.
+        if hive == Hive::Machine {
+            let taken = s.machine.as_ref().ok_or_else(|| "no administrator step here".to_string()).and_then(|m| m.plans().take_plan(id, &sha256_bytes(&bytes), (s.now_ms)().div_euclid(1000)));
+            if let Err(e) = taken {
+                return Err(Failure::refused("That Machine PATH plan is not the one an elevated plan bound in VibePath's administrator-only records (the file was changed, or never bound), so nothing was changed.", "plan_unbound").with_detail(crate::text::clean_max(&e, 200)));
+            }
+        }
+        let which = hive.word();
+        let before = s.pc.read(hive, "Path");
+        let hidden = matches!(before, Read::Value(_)) && s.pc.path_holds_more(hive);
         let same_before = match (&before, &plan.before) {
             (Read::Value(v), Some(b)) => *v == b.value(),
             (Read::Missing, None) => true,
@@ -4866,20 +5261,23 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         };
         if !same_before {
             let now_sha = before.value().map(|v| sha256_units(&v.raw)).unwrap_or_default();
-            return Err(Failure::new("changed", "User PATH is not the value the plan was made from (another program, the window or another plan changed it), so nothing was changed. Make a new plan.").with_detail(now_sha));
+            return Err(Failure::new("changed", format!("{which} PATH is not the value the plan was made from (another program, the window or another plan changed it), so nothing was changed. Make a new plan.")).with_detail(now_sha));
         }
-        let wk = work_out(s, &reader, &key, Hive::User, &plan.edits, before, hidden)?;
+        let wk = work_out(s, &reader, &key, hive, &plan.edits, before, hidden)?;
         if wk.after != plan.after.value() {
             return Err(Failure::new("changed", "The plan works out to another value now (a folder Tidy judged changed, or the journal's version did), so nothing was changed. Make a new plan."));
         }
         if !wk.ready() {
-            let first = wk.why.first().copied().unwrap_or("needs_window");
+            let first = if wk.why.contains(&"machine_unsafe") && machine_here(s) { "machine_unsafe" } else { wk.why.first().copied().unwrap_or("not_ready") };
             let f = match first {
-                "partial_value" => Failure::refused("User PATH is shown only in part (another registry type, or text hidden after its first part), so writing it would replace all of it: nothing was changed.", "partial_value"),
+                "partial_value" => Failure::refused(format!("{which} PATH is shown only in part (another registry type, or text hidden after its first part), so writing it would replace all of it: nothing was changed."), "partial_value"),
                 "bad_value" => Failure::refused("The planned value holds a control or direction character, so nothing was changed.", "bad_value"),
                 "too_long" => Failure::refused("The planned value is over 32 766 characters, so nothing was changed.", "too_long"),
                 "no_change" => Failure::refused("The plan changes nothing, so nothing was changed.", "no_change"),
-                _ => Failure::refused("The plan is not one VibePath-cli.exe may apply (a folder it adds is not judged safe to search, or the change brings a new danger): make it in VibePath's window.", "needs_window").with_items(not_allowed_items(&wk.rows)).with_detail(wk.why.join(",")),
+                "needs_admin" => Failure::refused("Machine PATH is changed only from a shell started as administrator (or in VibePath's window): it needs administrator rights.", "needs_admin"),
+                "machine_unsafe" => Failure::refused("The plan would put a folder into Machine PATH that is not on this PC's own fixed disks, or is reached through a link, so nothing was changed.", "machine_unsafe").with_items(not_allowed_items(&wk.rows)),
+                "empty" | "no_system32" => Failure::refused("The planned Machine PATH would be empty or lack System32, which the administrator step never writes, so nothing was changed.", "machine_refused").with_detail(first),
+                _ => Failure::refused("The plan is not ready: a folder it adds cannot be added (its reason in items), or the change brings a new danger finding: nothing was changed.", "not_ready").with_items(not_allowed_items(&wk.rows)).with_detail(wk.why.join(",")),
             };
             return Err(f);
         }
@@ -4892,8 +5290,8 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         let change = crate::editor::summary(&wk.diff);
         // A restore is a new change, as the window's Restore this version is (`undoes` stays for
         // an Undo; the restored entry's id is in the note: PATHW-N-7).
-        let made = make_change(s, &key, Change { expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), requires_done: None })?;
-        Ok(made_doc(s, made, "applied", vec![("plan", J::from(id)), ("hive", J::from("user"))], &change))
+        let made = make_change(s, &key, Change { hive, record: None, expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), requires_done: None })?;
+        Ok(made_doc(s, hive, made, "applied", vec![("plan", J::from(id)), ("hive", J::from(crate::journal::hive_key(hive)))], &change))
     })();
     match r {
         Ok(o) => o,
@@ -4903,19 +5301,23 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
 
 /// Whether `undo` would go back from `e` now, and to what (None: remove User PATH), or why not
 /// (of `WHY_NOT_VALUES`): the window's rule (`journal::undo`: a done change, while PATH still holds
-/// what it wrote), plus a pending entry whose program is gone while PATH holds what it would have
-/// written (a killed apply). `now` and `hidden`: User PATH as just read.
-fn undo_check(e: &crate::journal::Entry, now: &Read, hidden: bool) -> Result<Option<env::Value>, &'static str> {
-    match e.hive() {
-        Some(Hive::Machine) => return Err("needs_admin"),
+/// what it wrote), plus a pending User PATH entry whose program is gone while PATH holds what it
+/// would have written (a killed apply). A Machine PATH change only from a shell already elevated
+/// (`machine`), and only with the helper's own record of it (`no_record`: the journal's word
+/// alone never undoes Machine PATH, as in the window). `now` and `hidden`: that PATH as just read.
+fn undo_check(e: &crate::journal::Entry, now: &Read, hidden: bool, machine: bool) -> Result<Option<env::Value>, &'static str> {
+    let hive = match e.hive() {
+        Some(Hive::Machine) if !machine => return Err("needs_admin"),
+        Some(Hive::Machine) if e.state == "done" && crate::journal::record_id(e).is_none() => return Err("no_record"),
+        Some(Hive::Machine) if e.state != "done" => return Err("not_done"),
+        Some(h) => h,
         None => return Err("unusable"),
-        Some(Hive::User) => {}
-    }
+    };
     if matches!(now, Read::Error(_)) {
         return Err("unreadable");
     }
     if let Read::Value(v) = now
-        && controller::partial_value(Hive::User, v.kind, hidden, true).is_some()
+        && controller::partial_value(hive, v.kind, hidden, true).is_some()
     {
         return Err("partial_value");
     }
@@ -4956,15 +5358,18 @@ fn undo_cmd(id: u64, s: &Services) -> Outcome<J> {
         }
         let (_dir, _change_lock) = change_lock(s)?;
         let e = find()?;
-        let now = s.pc.read(Hive::User, "Path");
-        let hidden = matches!(now, Read::Value(_)) && s.pc.path_holds_more(Hive::User);
-        let back = undo_check(&e, &now, hidden).map_err(|why| {
+        let hive = e.hive().unwrap_or(Hive::User);
+        let which = hive.word();
+        let now = s.pc.read(hive, "Path");
+        let hidden = matches!(now, Read::Value(_)) && s.pc.path_holds_more(hive);
+        let back = undo_check(&e, &now, hidden, machine_here(s)).map_err(|why| {
             let f = match why {
-                "needs_admin" => Failure::refused("That is a Machine PATH change: undoing it needs administrator rights (VibePath's window).", "needs_admin"),
-                "changed" => Failure::new("changed", "User PATH changed since that change, so undoing it would throw that away: nothing was changed."),
+                "needs_admin" => Failure::refused("That is a Machine PATH change: undoing it needs administrator rights (a shell started as administrator, or VibePath's window).", "needs_admin"),
+                "no_record" => Failure::refused("That Machine PATH change has no record of the administrator step's, so it is not undone (the journal's word alone never undoes Machine PATH).", "no_record"),
+                "changed" => Failure::new("changed", format!("{which} PATH changed since that change, so undoing it would throw that away: nothing was changed.")),
                 "running" => Failure::refused("The program making that change is still running, so it is not undone.", "running"),
-                "unreadable" => Failure::new("io", "User PATH could not be read, so nothing was changed.").with_state("unreadable"),
-                "partial_value" => Failure::refused("User PATH is shown only in part (another registry type, or text hidden after its first part), so writing it would replace all of it: nothing was changed.", "partial_value"),
+                "unreadable" => Failure::new("io", format!("{which} PATH could not be read, so nothing was changed.")).with_state("unreadable"),
+                "partial_value" => Failure::refused(format!("{which} PATH is shown only in part (another registry type, or text hidden after its first part), so writing it would replace all of it: nothing was changed."), "partial_value"),
                 "unusable" => Failure::refused("That journal entry cannot be read as one of VibePath's, so it is not undone.", "unusable"),
                 _ => Failure::refused("Only a change that was done can be undone.", "not_done"),
             };
@@ -4978,39 +5383,51 @@ fn undo_cmd(id: u64, s: &Services) -> Outcome<J> {
                 _ => Failure::refused("The value to go back to holds a control or direction character, so nothing was changed.", "bad_value"),
             });
         }
+        // What goes back is put back as the window's Undo puts it (`journal::undo`): the folders it
+        // re-adds were the person's PATH before, and the window judges none of them either.
         let new = back.map(|v| env::Value { kind: v.kind.restored(), raw: v.raw });
-        // An undo can add folders back too (PATHW-N-1): every entry the value before would add to
-        // the value now is judged as an added folder; one that fails makes the undo needs_window
-        // (the window can still make it), with the rows listed.
-        if let Some(v) = &new {
+        // PATHP-N-1 (c): what going back would put back into Machine PATH is judged for every
+        // account's and service's sake (User PATH: as the window's Undo, unjudged).
+        if hive == Hive::Machine
+            && let Some(v) = &new
+        {
             let old: Vec<W> = now.value().filter(|n| !n.raw.is_empty()).map(|n| wide::split_semi(&n.raw)).unwrap_or_default();
-            let old_kind = now.value().map(|n| n.kind).unwrap_or(env::Kind::ExpandSz);
-            let items: Vec<Item> = if v.raw.is_empty() { Vec::new() } else { wide::split_semi(&v.raw).into_iter().enumerate().map(|(i, t)| Item { id: i, orig: None, text: t }).collect() };
-            let expand_as = |kind: env::Kind, t: &[u16]| if kind == env::Kind::ExpandSz { s.pc.expand(t) } else { t.to_vec() };
-            let drafts = put_back(&old, old_kind, &items, v.kind, &expand_as);
-            if !drafts.is_empty() {
-                let pathext = reader.read(Hive::User, "PATHEXT").value().cloned().or_else(|| reader.read(Hive::Machine, "PATHEXT").value().cloned());
-                let mut exts: Vec<W> = pathext.map(|p| crate::resolve::pathext_list(&p.raw)).unwrap_or_default();
-                exts.extend([w(".EXE"), w(".COM")]);
-                let windows = (s.windows)();
-                let rows: Vec<RowOut> = drafts
-                    .into_iter()
-                    .map(|d| {
-                        let (verdict, shadows, detail, folder) = judge_draft(s, &reader.judge, &d, &|_| false, v.kind, windows.as_deref(), &exts);
-                        RowOut { to: None, verdict, shadows, detail, folder, wins: Vec::new(), draft: d }
-                    })
-                    .collect();
-                if rows.iter().any(|r| r.verdict.is_err()) {
-                    return Err(Failure::refused("Going back would add a folder VibePath-cli.exe may not add to PATH (it is not judged safe to search): undo it in VibePath's window.", "needs_window").with_items(not_allowed_items(&rows)).with_value(OsStr::new(&idv)));
-                }
+            let bad = machine_unsafe(s, &reader.judge, &old, now.value().map_or(env::Kind::ExpandSz, |n| n.kind), v);
+            if !bad.is_empty() {
+                return Err(Failure::refused("Going back would put a folder into Machine PATH that is not on this PC's own fixed disks, or is reached through a link, so nothing was changed.", "machine_unsafe").with_items(bad.into_iter().map(|b| obj! { "entry" => b }).collect()).with_value(OsStr::new(&idv)));
             }
         }
         let what = format!("went back from change {id}");
-        let made = make_change(s, &key, Change { expected: now.value().cloned(), new, undoes: Some(id), note: format!("{NOTE} undo ({})", s.route.name), plan: None, requires_done: Some(id) })?;
-        Ok(made_doc(s, made, "undone", vec![("entry", J::from(id))], &what))
+        let record = if hive == Hive::Machine { crate::journal::record_id(&e) } else { None };
+        let made = make_change(s, &key, Change { hive, record, expected: now.value().cloned(), new, undoes: Some(id), note: format!("{NOTE} undo ({})", s.route.name), plan: None, requires_done: Some(id) })?;
+        Ok(made_doc(s, hive, made, "undone", vec![("entry", J::from(id))], &what))
     })();
     match r {
         Ok(o) => o,
         Err(f) => Outcome::fail(f),
     }
+}
+
+/// `export <id> --reg <file.reg>`: History's Export .reg... (the window's `export`): the value a
+/// change in the journal wrote (with `--before`, the value it replaced) as a .reg file of that
+/// PATH (`regfile::export`, the window's bytes), written by core's output writer under the
+/// family's rules for an output file (checked before any work; never over a file unless
+/// `--overwrite`; never into VibePath's own folders). The registry is not touched: a .reg file
+/// writes it only when someone opens it later, after Windows' own question.
+fn export_cmd(id: u64, before: bool, call: &Call, s: &Services) -> Result<J, Failure> {
+    let reader = s.reader();
+    let key = crate::journal::key(&reader.machine_guid(), &reader.user_sid());
+    let idv = id.to_string();
+    let j = read_journal(s)?.unwrap_or_default();
+    let e = j.of(&key).into_iter().find(|e| e.id == id).ok_or_else(|| Failure::new("not_found", "The journal has no change with that id on this PC for this account.").with_value(OsStr::new(&idv)))?;
+    let Some(hive) = e.hive() else { return Err(Failure::refused("That journal entry cannot be read as one of VibePath's, so nothing was exported.", "unusable").with_value(OsStr::new(&idv))) };
+    let which = if before { "before" } else { "after" };
+    let Some(v) = (if before { e.before.as_ref() } else { e.after.as_ref() }) else {
+        return Err(Failure::refused("That PATH had no value there (it was not there, or the change removed it), so nothing was exported.", "no_value").with_value(OsStr::new(&idv)));
+    };
+    let value = v.to_env();
+    call.write("--reg", &crate::regfile::export(hive, &value))?;
+    let file = call.file("--reg").map(|f| f.path.shown().to_string_lossy().into_owned());
+    let summary = format!("The {} PATH {} change {id} was saved as a .reg file; the registry was not changed.", hive.word(), if before { "from before" } else { "written by" });
+    Ok(J::result(summary, vec![("entry", J::from(id)), ("hive", J::from(crate::journal::hive_key(hive))), ("value", J::from(which)), ("length", J::from(value.raw.len())), ("sha256", J::from(sha256_units(&value.raw))), ("file", J::from(file))]))
 }

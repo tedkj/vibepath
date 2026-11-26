@@ -376,7 +376,12 @@ impl crate::system::System for FakeSystem {
     }
     fn facts(&self, expanded: &[u16], machine: bool) -> Facts {
         self.with(|pc| {
-            pc.facts.get(&wide::lossy(&env::norm(expanded)).to_lowercase()).cloned().unwrap_or(Facts { state: State::Folder, drive: Drive::Local, id: None, writable: if machine { Some(false) } else { None }, creatable: None })
+            // As `fsprobe::facts`: who may write a folder is worked out for Machine PATH only.
+            pc.facts
+                .get(&wide::lossy(&env::norm(expanded)).to_lowercase())
+                .cloned()
+                .map(|f| if machine { f } else { Facts { writable: None, creatable: None, ..f } })
+                .unwrap_or(Facts { state: State::Folder, drive: Drive::Local, id: None, writable: if machine { Some(false) } else { None }, creatable: None })
         })
     }
     fn processes(&self) -> ProcList {
