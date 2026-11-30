@@ -54,8 +54,11 @@
 // Core's `Failure` is the error of every step here (some 180 bytes), handed straight up to core.
 #![allow(clippy::result_large_err)]
 
-use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, Type, Usage};
-use crate::cli_guard::{self as guard, Checked, Places, Probe, Protected};
+use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, PROFILE_OFF_PC, Type, Usage};
+// `NoServers`: the guard's places with no server known, so every share is off this PC for the
+// companion's route (a typed path's share on a mapped server passes the caller's path rule, but
+// is not looked at either).
+use crate::cli_guard::{self as guard, Checked, NoServers, Places, Probe};
 use crate::controller::{self, Ctx, Resolved};
 use crate::env::{self, Env, Hive, Read};
 use crate::fsprobe::{Drive, Facts, State};
@@ -491,7 +494,7 @@ pub static APP: core::App = core::App {
     reads_files: true,
     notes: &[
         "It never runs the command it is asked about, nor any match, nor any other program: what would run is worked out from PATH, PATHEXT, App Paths, the shells' own commands and App Execution Aliases by looking at the registry and this PC's own disks. Of the registry it writes only User PATH (HKCU\\Environment, the value Path) and, from a shell you already started as administrator, Machine PATH with the window's administrator step's undo record (HKLM\\SOFTWARE\\VibePath): apply and undo, each journaled first as the window does. It never changes another setting, never opens a window, a dialog or a UAC prompt, never starts VibePath's administrator helper, never asks for administrator rights and never changes the window's settings; besides the journal it writes only its own files (plans, marks, the cool-down stamp) in VibePath's data folder, and the .reg file export is told to write.",
-        "It contacts no other machine itself (which --details checks signatures with revocation lists and certificates from Windows' cache only, but Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com). A PATH entry, current folder, App Paths target or typed path on a share (\\\\server\\...), on a mapped network drive or any drive that is not one of this PC's own disks, behind a symbolic link or a junction whose target is any of those, written as a device path (any spelling of \\\\?\\, \\\\.\\, \\??\\ but a plain \\\\?\\X:\\), or with a folder name ending in a dot or a space is listed but never looked in or at (state or reason off_machine, link, device, not_a_path; which then says judged: partial). Every path that is looked at is opened in its verbatim form, exactly as it was judged. A typed path on a share is taken only when a drive letter is mapped to its server, and even then not looked in. VibePath's own folders and your profile folder are named without Windows checking that they are there, so a profile kept on a server is never opened: history and broadcast then answer profile_off_pc, and an --out inside such a folder is refused (own_folder).",
+        "It contacts no other machine itself (which --details checks signatures with revocation lists and certificates from Windows' cache only, but Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com). A PATH entry, current folder, App Paths target or typed path on a share (\\\\server\\...), on a mapped network drive or any drive that is not one of this PC's own disks, behind a symbolic link or a junction whose target is any of those, written as a device path (any spelling of \\\\?\\, \\\\.\\, \\??\\ but a plain \\\\?\\X:\\), or with a folder name ending in a dot or a space is listed but never looked in or at (state or reason off_machine, link, device, not_a_path; which then says judged: partial). Every path that is looked at is opened in its verbatim form, exactly as it was judged. A typed path on a share is taken only when a drive letter is mapped to its server, and even then not looked in. VibePath's own folders and your profile folder are named without Windows checking that they are there, so a profile kept on a server is never opened: history and broadcast then answer profile_off_pc, and an --out or export's --reg inside such a folder is refused (own_folder).",
         "PATH entries are your own data: your User PATH, your own profile folder and this command line's own environment are exact. Other accounts' profile folder names in Machine PATH, in other processes' paths and in history are masked (C:\\Users\\•••\\...) unless --private is given. Of another process's environment only PATH, PATHEXT and whether NoDefaultCurrentDirectoryInExePath is set are read into the answer: no other variable's name or value, with or without --private.",
         "A process is pid plus started (its start, RFC 3339 with milliseconds): stale gives both; give both to which (--context <pid> --started <time>), and a PID that belongs to another process by now answers changed. Another process is read only when it runs as this account at the same or a lower integrity level: an elevated shell reads elevated processes too; another account's never (other_user); one that cannot be opened at all, or whose owner cannot be read, is not_readable. Of a process that is not read nothing is said but that state.",
         "--context self is the environment this command line inherited from whatever started it: an agent's or a script's shell, with its current folder.",
@@ -511,20 +514,6 @@ pub type FileFn = Arc<dyn Fn(&[u16]) -> Result<crate::resolve::Probe, String> + 
 pub type MayRead = Arc<dyn Fn(u32) -> Result<(), &'static str> + Send + Sync>;
 /// A file match's details (`file_details`; the tests' fake): the match, and what is read for it.
 pub type DetailsFn = dyn Fn(&[u16], &[u16]) -> FileFacts;
-
-/// The family's places, with no server known: every share is off this PC for the companion's
-/// route (a typed path's share on a mapped server passes the caller's path rule, but is not
-/// looked at either).
-struct NoServers;
-
-impl Places for NoServers {
-    fn remembered(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn connected(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
 
 /// A refusal of the family's path rule, as the word an answer gives for a path not looked at.
 fn refusal_word(r: guard::Refusal) -> &'static str {
@@ -602,7 +591,7 @@ pub fn place(c: &Checked) -> Result<(), Refused> {
     use guard::WalkRefusal as R;
     match guard::walk(c, guard::WalkRules { junctions: true, placeholder_folders: true }) {
         Ok(_) => Ok(()),
-        Err(R::Missing { at: 0 }) if wide::of_os(c.as_path().as_os_str()).get(4).is_some_and(|&l| dos_device(l & !0x20).is_none()) => Err(("no_drive", None)),
+        Err(R::Missing { at: 0 }) if wide::of_os(c.as_path().as_os_str()).get(4).is_some_and(|&l| guard::dos_target(l & !0x20).is_none()) => Err(("no_drive", None)),
         Err(R::Missing { .. } | R::NotAFolder) => Ok(()),
         Err(R::Network) => Err(("off_machine", None)),
         Err(R::Device) => Err(("device", None)),
@@ -612,21 +601,6 @@ pub fn place(c: &Checked) -> Result<(), Refused> {
         Err(R::Os(code)) => Err(("unknown_folder", Some(code))),
         Err(R::Changed) => Err(("unknown_folder", None)),
     }
-}
-
-/// The DOS device a drive letter stands for (`QueryDosDeviceW("X:")`: Windows' own table of this
-/// logon session, read locally; nothing is opened, no server asked). None: no such drive.
-pub fn dos_device(letter: u16) -> Option<W> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [letter, wide::COLON, 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-terminated name, a buffer and its length in units.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 {
-        return None;
-    }
-    let end = buf[..n.min(buf.len())].iter().position(|&c| c == 0).unwrap_or(n.min(buf.len()));
-    Some(buf[..end].to_vec())
 }
 
 /// What a candidate is, asked of its verbatim path exactly (the engine's `fsprobe::attributes`
@@ -1540,7 +1514,7 @@ impl Places for Services {
 /// copy's (`portable::paths`) when a `portable` file is beside this exe or its volume is removable
 /// (`portable::has_marker`, `on_removable`: `portable::detect` would write a probe file there);
 /// else the profile's (`host::paths_unverified`: fetched without Windows checking that they are
-/// there, so a profile redirected to a share is never contacted; `own_off_pc` judges the text).
+/// there, so a profile redirected to a share is never contacted; `cli_guard::on_this_pc` judges the text).
 /// Beside them every one of those, which `--out` never writes into.
 pub fn folders() -> (crate::host::Paths, Vec<PathBuf>) {
     let installed = crate::host::paths_unverified();
@@ -1564,90 +1538,23 @@ pub fn folders() -> (crate::host::Paths, Vec<PathBuf>) {
 
 // ---------- VibePath's own folders off this PC (a profile kept on a server) ----------
 
-/// The state word of a command that needs VibePath's own data folder when that folder is not on
-/// this PC.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
-
-/// Whether one of VibePath's own folders is on this PC, by the judge (`Judge`: the path rule with
-/// no server known, then the guard's walk through `place`, nothing followed): taken, or its drive
-/// not there (nothing past it can be reached; its text still protects it). Every other refusal (a
-/// share, a mapped network drive, a link, a device, an odd name, a part that cannot be looked at)
-/// is off this PC: the folder is then never opened.
-fn own_on_pc(s: &Services, p: &Path) -> bool {
-    matches!(s.judge().check(&wide::of_os(p.as_os_str())), Ok(_) | Err("no_drive"))
-}
-
-/// The own folders split: on this PC (protected by the guard, which opens them) and not (compared
-/// by text only, `off_pc_refusal`).
-fn own_off_pc(s: &Services) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    s.own.iter().cloned().partition(|p| own_on_pc(s, p))
-}
+// The family's shared block judges them (`cli_guard::on_this_pc`, `protected_on_pc`,
+// `inside_by_share`, `dos_target`; core's `PROFILE_OFF_PC` and `off_pc_refusal`), which this file
+// carried a copy of until 2026-11-30: the path rule with no server known, then the guard's walk
+// from the drive down, nothing followed. On this PC: walked, or not there (a missing drive
+// included: nothing past it can be reached; its text still protects it). Every other answer (a
+// share, a mapped network drive, a link, a device, an odd name, a placeholder folder, a file where
+// the folder should be, a part that cannot be looked at) is off this PC: the folder is then never
+// opened.
 
 /// The refusal of a command that needs VibePath's own data folder (the journal, the cool-down's
-/// stamp) when it is not on this PC; nothing there is opened.
+/// stamp) when it is not a plain folder on this PC's own disks (a profile kept on a server, or a
+/// file, a link or an online-only folder where the folder should be); nothing there is opened.
 fn own_data_here(s: &Services) -> Result<(), Failure> {
-    if own_on_pc(s, &s.paths.local_data) {
+    if guard::on_this_pc(&s.paths.local_data) {
         return Ok(());
     }
-    Err(Failure::refused("VibePath's own data folder is not on this PC (a profile kept on a server), so it was not opened.", PROFILE_OFF_PC).with_path(&s.paths.local_data))
-}
-
-/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
-/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
-/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
-/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
-/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
-/// case with no trailing separator.
-fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<W>) -> String {
-    use std::os::windows::ffi::OsStrExt;
-    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
-    let mut v: W = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
-    for _ in 0..4 {
-        if starts(&v, r"\\?\UNC\") {
-            v = [w(r"\\"), v[8..].to_vec()].concat();
-        } else if starts(&v, r"\\?\") {
-            v = v[4..].to_vec();
-        }
-        let letter = v.len() >= 2 && v[1] == wide::COLON && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
-        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
-        let rest = v[2..].to_vec();
-        if starts(&target, r"\??\UNC\") {
-            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
-            break;
-        }
-        if starts(&target, r"\??\") {
-            v = [target[4..].to_vec(), rest].concat();
-            continue;
-        }
-        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
-        let t = String::from_utf16_lossy(&target);
-        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
-            v = [w(r"\\"), w(&t[at..]), rest].concat();
-        }
-        break;
-    }
-    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
-}
-
-/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<W>) -> bool {
-    let k = share_key(path, table);
-    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
-}
-
-/// The refusal of an `--out` inside an own folder that is not on this PC (`own_off_pc`), by its
-/// text alone (case-blind, whole parts, a mapped letter through its share from `table`: Windows'
-/// drive table, read locally), in core's shape (`own_folder`), before core runs: so a session
-/// connected to that server can never replace the window's files there. None: core judges the line
-/// as always.
-fn off_pc_refusal(args: &[OsString], s: &Services, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<W>) -> Option<(String, i32)> {
-    if off_pc.is_empty() {
-        return None;
-    }
-    let p = core::parse(&APP, args).ok()?;
-    let v = p.text("--out")?;
-    let c = guard::check_path(Path::new(v), &s.cwd, s).ok()?;
-    inside_by_share(c.as_path(), off_pc, table).then(|| (core::render::<()>(&APP, s.elevated, Some(p.name()), None, Some(&core::file_refusal(&APP, "--out", &[".json"], Path::new(v), guard::Refusal::OwnFolder))), 1))
+    Err(Failure::refused("VibePath's own data folder is not a plain folder on this PC's own disks (it may be kept on a server, or a file, a link or an online-only folder is in its place), so it was not opened.", PROFILE_OFF_PC).with_path(&s.paths.local_data))
 }
 
 // ---------- the command line, typed ----------
@@ -1866,13 +1773,13 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     DEADLINE.with(|d| d.set(Some(std::time::Instant::now() + JUDGE_BUDGET)));
     let write: &core::Writer = &*s.write;
     // An own folder that is not on this PC (a profile redirected to a share) is never opened: it is
-    // left out of the folders the guard opens to protect, and an output inside it is refused by
-    // its text before core runs (`own_off_pc`, `off_pc_refusal`).
-    let (here, off_pc) = own_off_pc(s);
-    if let Some(refused) = off_pc_refusal(args, s, &off_pc, &dos_device) {
+    // left out of the folders the guard opens to protect, and an output inside it (--out, export's
+    // --reg) is refused by its text before core runs (`protected_on_pc`, core's `off_pc_refusal`).
+    let (protected, off_pc) = guard::protected_on_pc(&s.own, s.protect_system);
+    let world = core::World { places: s, probe: &*s.probe, write, protected, elevated: s.elevated, cwd: s.cwd.clone() };
+    if let Some(refused) = core::off_pc_refusal(&APP, args, &world, &off_pc) {
         return refused;
     }
-    let world = core::World { places: s, probe: &*s.probe, write, protected: Protected::new(here, s.protect_system), elevated: s.elevated, cwd: s.cwd.clone() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (pe.rs). Never in a shipped
         // build.
@@ -3487,14 +3394,29 @@ fn open_itself(p: &[u16]) -> Result<std::fs::File, u32> {
         .map_err(|e| e.raw_os_error().unwrap_or(0) as u32)
 }
 
-/// A verbatim drive path's folders from the root down: `\\?\C:\`, `\\?\C:\a`, `\\?\C:\a\b`.
-fn folders_down(v: &[u16]) -> Vec<W> {
-    if v.len() < 7 || !wide::starts_with_ic(v, &w(r"\\?\")) || v[5] != wide::COLON {
-        return Vec::new();
+/// The length of a verbatim path's root with its backslash: 7 for a drive (`\\?\C:\`), 49 for a
+/// volume with no drive letter (`\\?\Volume{guid}\`: a volume mounted in a folder, as the walk
+/// reaches one through a judged mount point); None for anything else.
+fn root_len(v: &[u16]) -> Option<usize> {
+    if v.len() < 7 || !wide::starts_with_ic(v, &w(r"\\?\")) {
+        return None;
     }
-    let mut out = vec![v[..7].to_vec()];
-    let mut at = 7;
-    for part in v[7..].split(|&u| u == wide::BACKSLASH) {
+    if v[4] < 128 && (v[4] as u8).is_ascii_alphabetic() && v[5] == wide::COLON && v[6] == wide::BACKSLASH {
+        return Some(7);
+    }
+    // `Volume{` 36 hex digits and dashes `}` `\`.
+    let n = 4 + 7 + 36 + 2;
+    let guid = |c: u16| c == u16::from(b'-') || (c < 128 && (c as u8).is_ascii_hexdigit());
+    (v.len() >= n && wide::starts_with_ic(&v[4..], &w("Volume{")) && v[11..47].iter().all(|&c| guid(c)) && v[47] == u16::from(b'}') && v[48] == wide::BACKSLASH).then_some(n)
+}
+
+/// A verbatim path's folders from the root down: `\\?\C:\`, `\\?\C:\a`, `\\?\C:\a\b` (a volume
+/// root `\\?\Volume{guid}\` the same way).
+fn folders_down(v: &[u16]) -> Vec<W> {
+    let Some(root) = root_len(v) else { return Vec::new() };
+    let mut out = vec![v[..root].to_vec()];
+    let mut at = root;
+    for part in v[root..].split(|&u| u == wide::BACKSLASH) {
         if part.is_empty() {
             continue;
         }
@@ -3507,6 +3429,21 @@ fn folders_down(v: &[u16]) -> Vec<W> {
         at = end + 1;
     }
     out
+}
+
+/// The rights no other account may have on one step `p` of the way to a folder added to PATH
+/// (`others_cannot_swap`): the folder itself (`on_it`) `BAD_ON_FOLDER`; a ROOT, a drive's
+/// (`\\?\C:\`) or a volume's mounted in a folder (`\\?\Volume{guid}\`), `BAD_ON_ROOT`; any other
+/// folder above it `BAD_ABOVE`; and a junction on the way `BAD_ON_JUNCTION` beside those.
+fn step_rights(p: &[u16], on_it: bool, junction: bool) -> u32 {
+    let base = if on_it {
+        BAD_ON_FOLDER
+    } else if root_len(p) == Some(p.len()) {
+        BAD_ON_ROOT
+    } else {
+        BAD_ABOVE
+    };
+    base | if junction { BAD_ON_JUNCTION } else { 0 }
 }
 
 /// Whether only this account (and SYSTEM, Administrators, TrustedInstaller) may change what a
@@ -3554,14 +3491,7 @@ fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16]
         }
         let attrs = h.metadata().map(|m| std::os::windows::fs::MetadataExt::file_attributes(&m)).unwrap_or(0);
         let junction = attrs & 0x400 != 0;
-        let root = p.len() == 7;
-        let bad = if is_target || (id.is_some() && id == target) {
-            BAD_ON_FOLDER
-        } else if root {
-            BAD_ON_ROOT
-        } else {
-            BAD_ABOVE
-        } | if junction { BAD_ON_JUNCTION } else { 0 };
+        let bad = step_rights(&p, is_target || (id.is_some() && id == target), junction);
         let (owner, dacl) = match security_of(&h) {
             Ok(x) => x,
             Err(c) => {
@@ -3577,6 +3507,30 @@ fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16]
     Ok(notes)
 }
 
+/// Whether the walked path `real` is on a fixed disk of this PC: its root (`\\?\C:\`, or a volume
+/// mounted in a folder by its own root, `\\?\Volume{guid}\`, PATHW-N-4: judged by its drive type
+/// as a drive letter is, since 2026-11-30) is DRIVE_FIXED by `GetDriveTypeW` (DRIVE_REMOVABLE:
+/// `removable_drive`), and its disk is not on a USB, SD or MMC bus (`portable::on_removable`,
+/// which takes either root). Anything else, a root of neither form included, is
+/// `not_fixed_drive`.
+fn fixed_disk(real: &[u16]) -> Result<(), &'static str> {
+    let Some(n) = root_len(real) else { return Err("not_fixed_drive") };
+    let root = wide::z(&real[..n]);
+    // SAFETY: a NUL-terminated root path.
+    match unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } {
+        3 => {}
+        2 => return Err("removable_drive"),
+        _ => return Err("not_fixed_drive"),
+    }
+    // A drive path as it was always asked (`C:\...`); a volume's in its verbatim form, which
+    // `GetVolumePathNameW` takes as it is (measured on this PC's own volume).
+    let asked = if n == 7 { wide::path(&real[4..]) } else { wide::path(real) };
+    if crate::portable::on_removable(&asked) {
+        return Err("removable_drive");
+    }
+    Ok(())
+}
+
 /// What a folder to be added to PATH is, from this PC (`Services::folder`), for a path the judge
 /// took: walked from its drive down by the family's walk (a symbolic link refused, a junction
 /// judged by where it leads, an online-only cloud folder refused, every error a refusal), there and
@@ -3587,7 +3541,7 @@ pub fn judge_folder(c: &Checked) -> Folder {
     use guard::WalkRefusal as R;
     let walked = match guard::walk(c, guard::WalkRules { junctions: true, placeholder_folders: false }) {
         Ok(w) => w,
-        Err(R::Missing { at: 0 }) if verbatim_units(c).get(4).is_some_and(|&l| dos_device(l & !0x20).is_none()) => return Folder::refused("no_drive", None),
+        Err(R::Missing { at: 0 }) if verbatim_units(c).get(4).is_some_and(|&l| guard::dos_target(l & !0x20).is_none()) => return Folder::refused("no_drive", None),
         Err(R::Missing { .. }) => return Folder::refused("missing", None),
         Err(R::NotAFolder) => return Folder::refused("not_a_folder", None),
         Err(R::Network) => return Folder::refused("off_machine", None),
@@ -3605,20 +3559,8 @@ pub fn judge_folder(c: &Checked) -> Folder {
     let real = wide::of_os(walked.as_path().as_os_str());
     let id = handle_id(held);
     let refused = |why: &'static str, detail: Option<String>| Folder { verdict: Err(why), detail, real: real.clone(), id, files: Vec::new(), notes: Vec::new(), machine_safe: false };
-    // A drive letter's path only: a volume mounted in a folder answers `\\?\Volume{...}\...`,
-    // whose drive is not judged here (PATHW-N-4).
-    if real.len() < 7 || !(real[4] < 128 && (real[4] as u8).is_ascii_alphabetic() && real[5] == wide::COLON && real[6] == wide::BACKSLASH) {
-        return refused("not_fixed_drive", None);
-    }
-    let root = [real[4], wide::COLON, wide::BACKSLASH, 0];
-    // SAFETY: a NUL-terminated drive root.
-    match unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } {
-        3 => {}
-        2 => return refused("removable_drive", None),
-        _ => return refused("not_fixed_drive", None),
-    }
-    if crate::portable::on_removable(&wide::path(&real[4..])) {
-        return refused("removable_drive", None);
+    if let Err(why) = fixed_disk(&real) {
+        return refused(why, None);
     }
     // Who else may change it is told, not refused (the parity round, 2026-11-25: the window adds
     // such a folder without a word); only a folder that is no longer the one walked is refused.
@@ -3673,53 +3615,21 @@ fn command_deadline() -> std::time::Instant {
 }
 
 /// The file `name` in the held folder opened as itself for its owner, DACL, attributes and
-/// identity only (READ_CONTROL | FILE_READ_ATTRIBUTES: no data access, so no antivirus scan of
-/// its contents), relative to the folder's handle with no reparse point followed (the guard's
-/// `open_at` asks for read access, which is more than this needs). The guard's `stat_at` first
-/// says what it is: a link is `link`, a folder or anything not a plain file `not_a_file`; the
-/// handle is then proved to be that same file (its identity) and still a plain file.
+/// identity only, by the guard (`open_for_security_at`, the guard's answer to this app's wish:
+/// READ_CONTROL | FILE_READ_ATTRIBUTES, no data access, so no antivirus scan of its contents;
+/// relative to the folder's handle, OBJ_DONT_REPARSE and FILE_OPEN_REPARSE_POINT, no recall), and
+/// judged on that very handle (no look first that the open could then differ from): a link is
+/// `link`, a folder, an online-only file or anything not on a disk `not_a_file`, a name not there
+/// `missing`, anything else `not_checked`. A file with a reparse point that is no link and no
+/// placeholder (deduplicated, compressed by Windows) is judged as the file it is; the app's own
+/// open answered `not_a_file` for it before 2026-11-30 (its look first took only a plain file).
 fn open_for_security(folder: &guard::Held, name: &OsStr) -> Result<std::fs::File, &'static str> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
-    use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile};
-    use windows_sys::Win32::Foundation::{HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE};
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
-    let e = match guard::stat_at(folder, name) {
-        Ok(e) => e,
-        Err(guard::AtError::Missing) => return Err("missing"),
-        Err(guard::AtError::Link) => return Err("link"),
-        Err(_) => return Err("not_checked"),
-    };
-    if e.is_link() {
-        return Err("link");
-    }
-    if !e.is_plain_file() {
-        return Err("not_a_file");
-    }
-    let units: Vec<u16> = wide::of_os(name);
-    let len = (units.len() * 2) as u16;
-    let us = UNICODE_STRING { Length: len, MaximumLength: len, Buffer: units.as_ptr() as *mut u16 };
-    // The held folder's handle as the root, its child by name; 0x1000 (OBJ_DONT_REPARSE): no
-    // reparse point is followed while the name is parsed.
-    let oa = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: folder.as_raw_handle(), ObjectName: &us, Attributes: OBJ_CASE_INSENSITIVE | 0x1000, SecurityDescriptor: std::ptr::null(), SecurityQualityOfService: std::ptr::null() };
-    let mut h: HANDLE = std::ptr::null_mut();
-    // SAFETY: plain data, filled by the call.
-    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    // SAFETY: the name and attributes live across the call; the handle is owned by the File below.
-    let status = unsafe { NtCreateFile(&mut h, READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &mut io, std::ptr::null(), 0, 7, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, std::ptr::null(), 0) };
-    if status < 0 || h.is_null() {
-        return Err("not_checked");
-    }
-    // SAFETY: a handle this call opened, owned (and closed) by the File from here on.
-    let file = unsafe { std::fs::File::from_raw_handle(h as _) };
-    let attrs = file.metadata().map(|m| std::os::windows::fs::MetadataExt::file_attributes(&m)).unwrap_or(0x400);
-    // Reparse point, folder, offline, recall on open, recall on data access: not the plain file
-    // looked at.
-    if attrs & (0x400 | 0x10 | 0x1000 | 0x40000 | 0x40_0000) != 0 || handle_id(&file).map(|i| i.1) != Some(e.id) {
-        return Err("changed");
-    }
-    Ok(file)
+    guard::open_for_security_at(folder, name).map_err(|r| match r {
+        guard::ReadRefusal::Missing => "missing",
+        guard::ReadRefusal::Link => "link",
+        guard::ReadRefusal::NotAFile => "not_a_file",
+        _ => "not_checked",
+    })
 }
 
 /// What is inside a folder to be added to PATH (PATHW-N-3), told, never refused (the parity
