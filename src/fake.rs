@@ -44,6 +44,12 @@ impl FakeFs {
         self.unreadable.insert(dir.to_lowercase(), why.into());
         self
     }
+    /// An App Paths entry under `name` from its default value as the registry would hold it,
+    /// made by the companion's own `app_path_entry` (what the companion reads on a real PC).
+    pub fn app_path_value(mut self, name: &str, hive: Hive, default: &[u16]) -> Self {
+        self.app_paths.extend(crate::companion::app_path_entry(hive, default, None).map(|a| (name.to_string(), a)));
+        self
+    }
 }
 
 impl Lookup for FakeFs {

@@ -20,10 +20,10 @@
 //!   whole to judge it), and nothing of it right after an option or a token hidden as a possible
 //!   option; a dash followed by a digit is a value;
 //! - a local path: letters and digits of any script and `\ / . _ - ~ $ ( )`, nothing else (no
-//!   whitespace, no format character (any Cf), no invisible filler, no combining mark of the generic
-//!   blocks; no combining mark at the start of a segment and never more than 4 in a row), as
-//!   `X:\...`, `.\...`, `..\...`, or a relative path ending in a known file extension; never right
-//!   after an option whose name holds a secret part;
+//!   whitespace, no format character (any Cf), no invisible filler, no combining mark of the
+//!   generic blocks; no combining mark at the start of a segment and never more than 4 in a row),
+//!   as `X:\...`, `.\...`, `..\...`, or a relative path ending in a known file extension; never
+//!   right after an option whose name holds a secret part;
 //! - a number of at most 5 digits, only as the value right after (or attached to) an option that
 //!   was read and shown as an option, and whose name holds no secret part: never positional,
 //!   never after a hidden token that may be an option, never after a name that cannot be read;
@@ -39,13 +39,18 @@
 //!
 //! Secret name parts (anywhere in the name, any case): pass, pwd, pw, secret, token, key, auth,
 //! cred, sas, sig, bearer, pin, otp, code, cvv, cvc, ssn, phrase, seed, mnemonic, priv, session,
-//! cookie, jwt, salt, hmac, card, acct, account, iban; and the names `p` and `k`. The next token is
+//! cookie, jwt, salt, hmac, card, acct, account, iban, sessid; and the names `p` and `k`. The next
+//! token is
 //! hidden whatever it looks like after: such an option (also with an empty attached value,
 //! `--password=` or `/pass:`), `Bearer`, `Basic`, `Authorization:`, an option name that cannot be
 //! read (by the same rule the option branches use) or is empty (`-:`), and such a name after one
-//! of PowerShell's dashes (U+2013, U+2014, U+2015; U+2010 and U+2212 are treated the same, for
-//! safety); a hidden token that is itself such a word arms the same for the token after it. And
-//! the rule over all of these: ANY hidden token led by a dash of any kind arms the next one.
+//! of the other dashes (`OTHER_DASHES`): PowerShell's own (U+2013, U+2014, U+2015), and those that
+//! Windows' best-fit conversion turns into `-` for a program reading its command line in an ANSI
+//! code page (U+00AD, U+2010, U+2011, U+2012, U+2212, U+FF0D: each measured as `-` in at least one
+//! of the code pages 1252, 1251, 437, 850 and 932; U+FE58 and U+FE63 become `?` in all of them and
+//! are no dash); a hidden token that is itself such a word arms the same for the token after it.
+//! And the rule over all of these: ANY hidden token led by `-` or one of those dashes arms the
+//! next one.
 //!
 //! The caller MUST pass `cut = true` whenever it shortened the line: the last token is then hidden
 //! (with `cut = false`, `--port 482913` cut to `--port 48291` would show five digits, and
@@ -55,8 +60,20 @@
 //! is derived from a hidden value (no length, no prefix, no hash). Hidden tokens stay separate
 //! marks (the count of arguments is shape); when the quotes do not balance the line is also read
 //! by whitespace alone, a part is kept only when BOTH readings keep it, and the hidden pieces of
-//! one Windows token are one mark (a shown option name's hidden rest included). The masker cleans for itself: it never relies on its caller
-//! having removed odd characters. Linear in the line's length.
+//! one Windows token are one mark (a shown option name's hidden rest included). The masker cleans
+//! for itself: it never relies on its caller having removed odd characters. Linear in the line's
+//! length.
+//!
+//! Look-alikes (both modes): each token is judged on its best-fit fold (`BEST_FIT`, a table of
+//! what `WideCharToMultiByte` makes of every character in code pages 1252, 1251, 437, 850 and
+//! 932: `／ ∕ ⁄` as `/`, `＝ ≤` as `=`, `： ∶ ։` as `:`, `ā ō ı ħ ķ` as plain letters, ...; the
+//! dashes and odd characters stay themselves), as a program reading its line in an ANSI code page
+//! receives it, a `"` the fold makes (`＂ ″ ʺ`) dropped as that program's parser would drop it.
+//! So `／pass`, `/ｐāss`, `＂--password＂` and `--password＝` arm and hide as their ASCII twins. In
+//! `mask` a token shows only as far as both readings (as written, and folded) show it, so a
+//! look-alike is never shown more than before; in `mask_secrets` the folded reading decides and
+//! the original text shows (a value built from a folded token's text, a URL or pairs, is hidden
+//! whole). A line without those characters is read exactly as before.
 //!
 //! What it does not promise (accepted leftovers), each shown by the rules above: a secret used as
 //! a file or folder name in a kept path; a number of up to 5 digits given to an option with a
@@ -64,10 +81,113 @@
 //! token; the names in a `name=value` value; a URL's scheme and host. The rest of the line is never
 //! shown.
 //!
+//! SECRET-ONLY MODE: `mask_secrets(line, cut)`, for an app's `--private`, where the person asked to
+//! see command lines as written. The default above (`mask`) is unchanged. Every token is shown as
+//! Windows reads it, except these, hidden (one mark a token; a quote run, digit groups, and the
+//! hidden pieces in a row inside a folded line, one mark):
+//! - a token holding an odd character (any whitespace but a space or a tab, a control, a format
+//!   character, an invisible filler, a combining mark of the generic blocks), whole, and the token
+//!   after it (such a character can make one argument look like several);
+//! - the value after an option whose name holds a secret part (`key_name`: the parts above, with
+//!   `encod`, `decod`, `codegen`, `author` (not `authoriz`), `keyboard`, `seed-version`,
+//!   `key-file` and `keyfile` taken out first), cannot be read or is empty (`--password X`,
+//!   `/pass X`, `--pass^word X`, `--token= X`, `/paſſ X`; schtasks' `/rp X` and `/p X` too, not
+//!   cmd's `/k`), after `Bearer`, `Basic`; a hidden token that is itself such a word (or a user
+//!   option) is read as one for the next token; a hidden value that opens a quote (`'`, `"`, a
+//!   curly one, a look-alike) anywhere in it hides the tokens up to the one that closes it (a
+//!   doubled quote inside is one literal quote, PowerShell's `'Hunter''s'`), and digit groups
+//!   right after a hidden number go with it (`--card 4111 1111 ...`);
+//! - a bare `-p`, `-P`, `-k` or `-K` hides the next token by the program: for the programs known
+//!   to take a password there (`PW_SEPARATED`: the `mysql` family, `sshpass`, `psexec`, `sqlcmd`,
+//!   `bcp`, `osql`, `zip`, `openssl`, `mongo`..., `docker`/`podman`/`az` after `login`) and for
+//!   unknown ones; never for those known to take none there (`NOT_PW`: `svchost`, `ssh`, `curl`,
+//!   `mkdir`, `cargo`, `pytest`, `sort`, `java`, `gcc`, `netstat`, `docker run`, ...). The program
+//!   is named in program position (the line's or a fold's first token, after `&`, `|`, `;`, `{`,
+//!   `(`, also inside a token, `dir&&net`, `Get-X;net`, a name's quotes and cmd's `@` dropped),
+//!   by what a wrapper runs (`start`, `call`, `env`, `winpty`, `busybox`, `sudo`, `nohup`, `wsl`:
+//!   its first positional; `ssh`: the positional after the host; `docker`/`podman exec|run`: the
+//!   one after the container or image; `cargo`/`kubectl`/`npm`... `--`: the next token), by an
+//!   interpreter's first script (`python deploy.py`, `java -jar app.jar`: an unknown program),
+//!   and by any later token that names a known password program (`ssh host mysql -pX`);
+//! - `Authorization:` / `Proxy-Authorization:`: inside a folded argument everything after it;
+//!   else the token after it, and one more when that is a bare scheme word (`token X`,
+//!   `Negotiate X`; `Authorization:Bearer X` the same);
+//! - a secret key's attached value anywhere in a token, the rest of the token from its `=` or `:`
+//!   on: `--db-password=X`, `/pass:X`, `-Password:X`, `Server=.;Password=X;...`, `"token":"X"`,
+//!   `?sig=X` in a URL, `PGPASSWORD=X`, `set PASS^WORD=X` (a key: ASCII letters, digits, `_ . -`
+//!   and cmd's `^`, dropped, holding a secret name part by `key_name`, never the single letters
+//!   `p` or `k`, so `/p:Configuration=Release` shows; spaces, tabs or quotes may stand between it
+//!   and its `=` or `:`); a token ENDING in such a key followed by a lone `=`, `:`, `=>` or `:=`
+//!   token (`Password = X`, `$pass = 'X'`, `{"password" : "X"}`, `password => X`) hides the token
+//!   after them, or the rest of a `=X` token;
+//! - a single-dash option with its value attached (7-Zip's, mysql's, sqlcmd's `-pPW`, rar's
+//!   `-hpPW`, the LDAP tools' `-wPW`) shows as `-p•••`, by the program: always for the known
+//!   password takers (`PW_ATTACHED`, `PW_SEPARATED`), never for `NOT_PW` (`gcc -pthread`), for any
+//!   other program unless what follows the letter reads as an option word (lower-case letters,
+//!   `-pthread`, `-preset`, `-pw`; after a capital, letters starting lower-case, `-Password`,
+//!   `-Path`, `-Port`) or an MSBuild property (`-p:Version=1.2`); it hides the next token when its
+//!   name holds a secret part;
+//! - `user:password` after or attached to a user option (`-u`, `-U`, any name ending in `user` or
+//!   `username`: `--db-user`, `--proxy-username`, `/user`, `--user=`, `-ubob:pw`, after any
+//!   dash): everything after the first `:`
+//!   (or smbclient's `%`), a drive letter's colon not counted (`python -u C:\x\main.py` shows);
+//! - programs whose secret goes by position or by an option of their own, named in program
+//!   position: `net use [Z:|*] SHARE PW` (the share the first other positional, of any shape: the
+//!   positional after it), `net user bob PW` (the positional after the user name), never `*` (it
+//!   asks), never an option (`/user:` shows), every token still judged by the other rules;
+//!   `ConvertTo-SecureString PW` anywhere in a token (`(ConvertTo-SecureString 'PW'`,
+//!   `ConvertTo-SecureString('PW')`), its `-String PW` / `-String:PW`, and a quoted string piped
+//!   into it (`'PW' | ConvertTo-SecureString`); the LDAP tools' `-w` (ldappasswd's `-s` too),
+//!   redis-cli's `-a` and `AUTH`, ssh-keygen's `-N`; PowerShell's `-e`, `-ec`, `-ea` and any prefix
+//!   of `-EncodedCommand` / `-EncodedArguments`, after `-` or `/` (a whole command, base64);
+//! - a value set by name: after `set` or `config` (`aws configure set`, `npm config set`, `git
+//!   config`, `dotnet user-secrets set`, `rclone config create`) and in `setx`, a bare token that
+//!   ends in a secret key hides the next token that is no option (`... set API_TOKEN --body X`);
+//!   `nuget setapikey X`; `reg add ... /v DefaultPassword /d X`; in set mode an option's attached
+//!   value (`--body=X`); a comma list of quoted items (`-ArgumentList '-p','X'`, also in
+//!   PowerShell's `@(...)` / `(...)`): the item after one that arms, and an item or a quoted token
+//!   that is itself an attached password (`'-pX'`);
+//! - of a URL, everything from `://` to the last `@` after it (`postgres://•••@db:5432/x`, also
+//!   when the password holds `/`, `#` or `@`), and a port that is not 1 to 5 digits
+//!   (`https://admin:•••`); of `user:password@host` without a scheme (a DSN,
+//!   `root:PW@tcp(h:3306)/db`), the password;
+//! - a token with spaces in it (a command line folded into one argument: `powershell -Command
+//!   "..."`, `schtasks /tr "..."`) is read again by these same rules, at most three folds deep
+//!   (deeper: hidden whole), and inside it a secret key's value hides everything after it
+//!   (`"Server=.; Password=a b; Database=x"`); the rest of a line given to `cmd /c` (`/k`, `/r`)
+//!   is read as cmd reads it (its first quote and its last dropped:
+//!   `cmd /c "cmd /c "net use ...""`) as a command line of its own, one fold deeper, and shown as
+//!   written but for its secrets;
+//! - when the quotes do not balance, the last token (everything from the open quote on); with
+//!   `cut`, the last token, as for `mask`.
+//!
+//! What this mode cannot promise (an app's help says so): a secret given positionally or after an
+//! option whose name holds no secret part (`sqlplus scott/Hunter2`, `--pas 4829`,
+//! `--note "my password is X"`), numbers included; the parts of a secret split over unquoted
+//! arguments after its first (`Password=a b` unquoted shows `b`), but for quote runs and digit
+//! groups; an attached password written in lower-case letters only, for a program not known to
+//! take one attached (`app.exe -psecret` reads as the option word `-psecret`); a secret in a
+//! program's own syntax this file does not know, or encoded, or in a URL's path
+//! (`https://hooks.example/services/T0/B0/X`) or under a query name with no secret part; a secret
+//! used as a file or folder name, a host, a program or an option's name; personal data (user
+//! names, paths in a profile), which `--private` shows by design. It hides more than secrets now
+//! and then: the value after a name like `--maxpwage:30` (`pw`), the rest of a token after a
+//! secret key, the next token after a bare `-p`/`-k` for a program it does not know.
+//!
 //! Builds with edition 2024 and Rust 1.88 or newer, std only.
 
 /// What a hidden value reads as: the same three dots whatever it hid.
 pub const MASK: &str = "•••";
+
+/// The dashes beside `-` that a program may take for an option's dash: PowerShell's own (U+2013,
+/// U+2014, U+2015), and those Windows' best-fit conversion turns into `-` for a program that
+/// reads its command line in an ANSI code page (U+00AD, U+2010, U+2011, U+2012, U+2212, U+FF0D;
+/// measured with WideCharToMultiByte in the code pages 1252, 1251, 437, 850 and 932). U+FE58 and
+/// U+FE63 are not among them: they become `?` in every one of those code pages.
+const OTHER_DASHES: [char; 9] = ['\u{00AD}', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FF0D}'];
+
+/// `-` and the other dashes.
+const DASHES: [char; 10] = ['-', '\u{00AD}', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FF0D}'];
 
 /// A command line as it may be shown: its tokens joined by single spaces (a kept token with a
 /// space in it in double quotes), how many marks it holds, how many tokens were kept whole or in
@@ -88,7 +208,7 @@ const EXTENSIONS: &[&str] = &[
 /// Parts of an option's name that say its value is a secret.
 const SECRET_PARTS: &[&str] = &[
     "pass", "pwd", "pw", "secret", "token", "key", "auth", "cred", "sas", "sig", "bearer", "pin", "otp", "code", "cvv", "cvc", "ssn", "phrase", "seed", "mnemonic", "priv", "session", "cookie", "jwt", "salt",
-    "hmac", "card", "acct", "account", "iban",
+    "hmac", "card", "acct", "account", "iban", "sessid",
 ];
 
 /// One token as a reading found it: its text, where it lies in the line (bytes), whether its raw
@@ -112,12 +232,17 @@ enum Out {
     Mask,
     /// Built from kept names and marks (a URL, `name=value` parts, an option with such a value).
     Built(String),
+    /// The secret-only mode's reading of the rest of a line given to `cmd /c` (`secret_outs`),
+    /// shown as it is (never quoted again); the tokens it covers are `Gone`.
+    Raw(String),
+    /// Shown as part of the `Raw` before it.
+    Gone,
 }
 
 /// The line made safe to show; `cut`: it may have been shortened by the caller.
 pub fn mask(line: &str, cut: bool) -> Masked {
     let (tokens, unbalanced) = windows_tokens(line);
-    let outs = classify(&tokens, cut);
+    let outs = judged(&tokens, cut);
     if !unbalanced {
         return render(&tokens, &outs, None);
     }
@@ -132,7 +257,7 @@ pub fn mask(line: &str, cut: bool) -> Masked {
         }
     }
     let plain = whitespace_tokens(line);
-    let strict: Vec<Out> = classify(&plain, cut)
+    let strict: Vec<Out> = judged(&plain, cut)
         .into_iter()
         .zip(&plain)
         .map(|(o, t)| {
@@ -172,6 +297,213 @@ pub fn mask(line: &str, cut: bool) -> Masked {
         })
         .collect();
     render(&plain, &strict, Some(&groups))
+}
+
+/// Windows' best fit, as data: every character above U+007F that `WideCharToMultiByte` (flags 0:
+/// best fit on, and only where no default character was used) turns into ONE printable ASCII byte
+/// in code page 1252, 1251, 437, 850 or 932, the first of those code pages (in that order)
+/// deciding (18 characters differ between them). Each entry is `(lo, hi, to, step)`: `lo..=hi`
+/// become `to` (step 0) or `to`, `to + 1`, ... (step 1). Generated on Windows 11 (build 26200) by
+/// a small program calling `WideCharToMultiByte` for every Unicode scalar value (scratch tool of
+/// the 2026-11-30 round; 512 characters, 336 runs). Left out on purpose: characters that become
+/// `-` (the dashes: `OTHER_DASHES` reads them itself, hidden and arming; folding them would SHOW
+/// more, as `–x 12` would read as `-x 12`) and the space (it would split no token anyway).
+const BEST_FIT: &[(u32, u32, u8, u8)] = &[
+    (0x00A1, 0x00A1, b'!', 0), (0x00A5, 0x00A5, b'\\', 0), (0x00A6, 0x00A6, b'|', 0),
+    (0x00A8, 0x00A8, b'"', 0), (0x00A9, 0x00A9, b'c', 0), (0x00AA, 0x00AA, b'a', 0),
+    (0x00AE, 0x00AE, b'r', 0), (0x00AF, 0x00AF, b'_', 0), (0x00B2, 0x00B3, b'2', 1),
+    (0x00B4, 0x00B4, b'\'', 0), (0x00B8, 0x00B8, b',', 0), (0x00B9, 0x00B9, b'1', 0),
+    (0x00BA, 0x00BA, b'o', 0), (0x00BE, 0x00BE, b'_', 0), (0x00C0, 0x00C6, b'A', 0),
+    (0x00C7, 0x00C7, b'C', 0), (0x00C8, 0x00CB, b'E', 0), (0x00CC, 0x00CF, b'I', 0),
+    (0x00D0, 0x00D0, b'D', 0), (0x00D1, 0x00D2, b'N', 1), (0x00D3, 0x00D6, b'O', 0),
+    (0x00D7, 0x00D7, b'x', 0), (0x00D8, 0x00D8, b'O', 0), (0x00D9, 0x00DC, b'U', 0),
+    (0x00DD, 0x00DD, b'Y', 0), (0x00DE, 0x00DE, b'_', 0), (0x00DF, 0x00DF, b's', 0),
+    (0x00E0, 0x00E6, b'a', 0), (0x00E7, 0x00E7, b'c', 0), (0x00E8, 0x00EB, b'e', 0),
+    (0x00EC, 0x00EF, b'i', 0), (0x00F0, 0x00F0, b'd', 0), (0x00F1, 0x00F2, b'n', 1),
+    (0x00F3, 0x00F6, b'o', 0), (0x00F8, 0x00F8, b'o', 0), (0x00F9, 0x00FC, b'u', 0),
+    (0x00FD, 0x00FD, b'y', 0), (0x00FE, 0x00FE, b'_', 0), (0x00FF, 0x00FF, b'y', 0),
+    (0x0100, 0x0100, b'A', 0), (0x0101, 0x0101, b'a', 0), (0x0102, 0x0102, b'A', 0),
+    (0x0103, 0x0103, b'a', 0), (0x0104, 0x0104, b'A', 0), (0x0105, 0x0105, b'a', 0),
+    (0x0106, 0x0106, b'C', 0), (0x0107, 0x0107, b'c', 0), (0x0108, 0x0108, b'C', 0),
+    (0x0109, 0x0109, b'c', 0), (0x010A, 0x010A, b'C', 0), (0x010B, 0x010B, b'c', 0),
+    (0x010C, 0x010C, b'C', 0), (0x010D, 0x010D, b'c', 0), (0x010E, 0x010E, b'D', 0),
+    (0x010F, 0x010F, b'd', 0), (0x0110, 0x0110, b'D', 0), (0x0111, 0x0111, b'd', 0),
+    (0x0112, 0x0112, b'E', 0), (0x0113, 0x0113, b'e', 0), (0x0114, 0x0114, b'E', 0),
+    (0x0115, 0x0115, b'e', 0), (0x0116, 0x0116, b'E', 0), (0x0117, 0x0117, b'e', 0),
+    (0x0118, 0x0118, b'E', 0), (0x0119, 0x0119, b'e', 0), (0x011A, 0x011A, b'E', 0),
+    (0x011B, 0x011B, b'e', 0), (0x011C, 0x011C, b'G', 0), (0x011D, 0x011D, b'g', 0),
+    (0x011E, 0x011E, b'G', 0), (0x011F, 0x011F, b'g', 0), (0x0120, 0x0120, b'G', 0),
+    (0x0121, 0x0121, b'g', 0), (0x0122, 0x0122, b'G', 0), (0x0123, 0x0123, b'g', 0),
+    (0x0124, 0x0124, b'H', 0), (0x0125, 0x0125, b'h', 0), (0x0126, 0x0126, b'H', 0),
+    (0x0127, 0x0127, b'h', 0), (0x0128, 0x0128, b'I', 0), (0x0129, 0x0129, b'i', 0),
+    (0x012A, 0x012A, b'I', 0), (0x012B, 0x012B, b'i', 0), (0x012C, 0x012C, b'I', 0),
+    (0x012D, 0x012D, b'i', 0), (0x012E, 0x012E, b'I', 0), (0x012F, 0x012F, b'i', 0),
+    (0x0130, 0x0130, b'I', 0), (0x0131, 0x0131, b'i', 0), (0x0134, 0x0134, b'J', 0),
+    (0x0135, 0x0135, b'j', 0), (0x0136, 0x0136, b'K', 0), (0x0137, 0x0137, b'k', 0),
+    (0x0139, 0x0139, b'L', 0), (0x013A, 0x013A, b'l', 0), (0x013B, 0x013B, b'L', 0),
+    (0x013C, 0x013C, b'l', 0), (0x013D, 0x013D, b'L', 0), (0x013E, 0x013E, b'l', 0),
+    (0x0141, 0x0141, b'L', 0), (0x0142, 0x0142, b'l', 0), (0x0143, 0x0143, b'N', 0),
+    (0x0144, 0x0144, b'n', 0), (0x0145, 0x0145, b'N', 0), (0x0146, 0x0146, b'n', 0),
+    (0x0147, 0x0147, b'N', 0), (0x0148, 0x0148, b'n', 0), (0x014C, 0x014C, b'O', 0),
+    (0x014D, 0x014D, b'o', 0), (0x014E, 0x014E, b'O', 0), (0x014F, 0x014F, b'o', 0),
+    (0x0150, 0x0150, b'O', 0), (0x0151, 0x0151, b'o', 0), (0x0152, 0x0152, b'O', 0),
+    (0x0153, 0x0153, b'o', 0), (0x0154, 0x0154, b'R', 0), (0x0155, 0x0155, b'r', 0),
+    (0x0156, 0x0156, b'R', 0), (0x0157, 0x0157, b'r', 0), (0x0158, 0x0158, b'R', 0),
+    (0x0159, 0x0159, b'r', 0), (0x015A, 0x015A, b'S', 0), (0x015B, 0x015B, b's', 0),
+    (0x015C, 0x015C, b'S', 0), (0x015D, 0x015D, b's', 0), (0x015E, 0x015E, b'S', 0),
+    (0x015F, 0x015F, b's', 0), (0x0160, 0x0160, b'S', 0), (0x0161, 0x0161, b's', 0),
+    (0x0162, 0x0162, b'T', 0), (0x0163, 0x0163, b't', 0), (0x0164, 0x0164, b'T', 0),
+    (0x0165, 0x0165, b't', 0), (0x0166, 0x0166, b'T', 0), (0x0167, 0x0167, b't', 0),
+    (0x0168, 0x0168, b'U', 0), (0x0169, 0x0169, b'u', 0), (0x016A, 0x016A, b'U', 0),
+    (0x016B, 0x016B, b'u', 0), (0x016C, 0x016C, b'U', 0), (0x016D, 0x016D, b'u', 0),
+    (0x016E, 0x016E, b'U', 0), (0x016F, 0x016F, b'u', 0), (0x0170, 0x0170, b'U', 0),
+    (0x0171, 0x0171, b'u', 0), (0x0172, 0x0172, b'U', 0), (0x0173, 0x0173, b'u', 0),
+    (0x0174, 0x0174, b'W', 0), (0x0175, 0x0175, b'w', 0), (0x0176, 0x0176, b'Y', 0),
+    (0x0177, 0x0177, b'y', 0), (0x0178, 0x0179, b'Y', 1), (0x017A, 0x017A, b'z', 0),
+    (0x017B, 0x017B, b'Z', 0), (0x017C, 0x017C, b'z', 0), (0x017D, 0x017D, b'Z', 0),
+    (0x017E, 0x017E, b'z', 0), (0x0180, 0x0180, b'b', 0), (0x0189, 0x0189, b'D', 0),
+    (0x0197, 0x0197, b'I', 0), (0x019A, 0x019A, b'l', 0), (0x019F, 0x01A0, b'O', 0),
+    (0x01A1, 0x01A1, b'o', 0), (0x01A9, 0x01A9, b'S', 0), (0x01AB, 0x01AB, b't', 0),
+    (0x01AE, 0x01AF, b'T', 1), (0x01B0, 0x01B0, b'u', 0), (0x01B6, 0x01B6, b'z', 0),
+    (0x01C0, 0x01C0, b'|', 0), (0x01C3, 0x01C3, b'!', 0), (0x01CD, 0x01CD, b'A', 0),
+    (0x01CE, 0x01CE, b'a', 0), (0x01CF, 0x01CF, b'I', 0), (0x01D0, 0x01D0, b'i', 0),
+    (0x01D1, 0x01D1, b'O', 0), (0x01D2, 0x01D2, b'o', 0), (0x01D3, 0x01D3, b'U', 0),
+    (0x01D4, 0x01D4, b'u', 0), (0x01D5, 0x01D5, b'U', 0), (0x01D6, 0x01D6, b'u', 0),
+    (0x01D7, 0x01D7, b'U', 0), (0x01D8, 0x01D8, b'u', 0), (0x01D9, 0x01D9, b'U', 0),
+    (0x01DA, 0x01DA, b'u', 0), (0x01DB, 0x01DB, b'U', 0), (0x01DC, 0x01DC, b'u', 0),
+    (0x01DE, 0x01DE, b'A', 0), (0x01DF, 0x01DF, b'a', 0), (0x01E4, 0x01E4, b'G', 0),
+    (0x01E5, 0x01E5, b'g', 0), (0x01E6, 0x01E6, b'G', 0), (0x01E7, 0x01E7, b'g', 0),
+    (0x01E8, 0x01E8, b'K', 0), (0x01E9, 0x01E9, b'k', 0), (0x01EA, 0x01EA, b'O', 0),
+    (0x01EB, 0x01EB, b'o', 0), (0x01EC, 0x01EC, b'O', 0), (0x01ED, 0x01ED, b'o', 0),
+    (0x01F0, 0x01F0, b'j', 0), (0x0261, 0x0261, b'g', 0), (0x02B9, 0x02B9, b'\'', 0),
+    (0x02BA, 0x02BA, b'"', 0), (0x02BC, 0x02BC, b'\'', 0), (0x02C4, 0x02C4, b'^', 0),
+    (0x02C6, 0x02C6, b'^', 0), (0x02C8, 0x02C8, b'\'', 0), (0x02CA, 0x02CA, b'\'', 0),
+    (0x02CB, 0x02CB, b'`', 0), (0x02CD, 0x02CD, b'_', 0), (0x02DC, 0x02DC, b'~', 0),
+    (0x0300, 0x0300, b'`', 0), (0x0301, 0x0301, b'\'', 0), (0x0302, 0x0302, b'^', 0),
+    (0x0303, 0x0303, b'~', 0), (0x0308, 0x0308, b'"', 0), (0x030E, 0x030E, b'"', 0),
+    (0x0327, 0x0327, b',', 0), (0x0331, 0x0332, b'_', 0), (0x037E, 0x037E, b';', 0),
+    (0x0393, 0x0393, b'G', 0), (0x0398, 0x0398, b'T', 0), (0x03A3, 0x03A3, b'S', 0),
+    (0x03A6, 0x03A6, b'F', 0), (0x03A9, 0x03A9, b'O', 0), (0x03B1, 0x03B1, b'a', 0),
+    (0x03B4, 0x03B5, b'd', 1), (0x03C0, 0x03C0, b'p', 0), (0x03C3, 0x03C4, b's', 1),
+    (0x03C6, 0x03C6, b'f', 0), (0x04BB, 0x04BB, b'h', 0), (0x0589, 0x0589, b':', 0),
+    (0x066A, 0x066A, b'%', 0), (0x2017, 0x2017, b'=', 0), (0x2018, 0x2018, b'`', 0),
+    (0x2019, 0x2019, b'\'', 0), (0x201A, 0x201A, b',', 0), (0x201B, 0x201B, b'\'', 0),
+    (0x201C, 0x201D, b'"', 0), (0x201E, 0x201E, b',', 0), (0x201F, 0x201F, b'"', 0),
+    (0x2020, 0x2020, b'+', 0), (0x2024, 0x2024, b'.', 0), (0x2026, 0x2026, b'.', 0),
+    (0x2030, 0x2030, b'%', 0), (0x2032, 0x2032, b'\'', 0), (0x2033, 0x2033, b'"', 0),
+    (0x2035, 0x2035, b'`', 0), (0x2036, 0x2036, b'"', 0), (0x2039, 0x2039, b'<', 0),
+    (0x203A, 0x203A, b'>', 0), (0x203C, 0x203C, b'!', 0), (0x2044, 0x2044, b'/', 0),
+    (0x2070, 0x2070, b'0', 0), (0x2074, 0x2078, b'4', 1), (0x207F, 0x207F, b'n', 0),
+    (0x2080, 0x2089, b'0', 1), (0x20A7, 0x20A7, b'P', 0), (0x20DD, 0x20DD, b'O', 0),
+    (0x2102, 0x2102, b'C', 0), (0x2107, 0x2107, b'E', 0), (0x210A, 0x210A, b'g', 0),
+    (0x210B, 0x210D, b'H', 0), (0x210E, 0x210E, b'h', 0), (0x2110, 0x2111, b'I', 0),
+    (0x2112, 0x2112, b'L', 0), (0x2113, 0x2113, b'l', 0), (0x2115, 0x2115, b'N', 0),
+    (0x2118, 0x2119, b'P', 0), (0x211A, 0x211B, b'Q', 1), (0x211C, 0x211D, b'R', 0),
+    (0x2122, 0x2122, b'T', 0), (0x2124, 0x2124, b'Z', 0), (0x2126, 0x2126, b'O', 0),
+    (0x2128, 0x2128, b'Z', 0), (0x212A, 0x212A, b'K', 0), (0x212C, 0x212D, b'B', 1),
+    (0x212E, 0x212F, b'e', 0), (0x2130, 0x2131, b'E', 1), (0x2133, 0x2133, b'M', 0),
+    (0x2134, 0x2134, b'o', 0), (0x2190, 0x2190, b'<', 0), (0x2191, 0x2191, b'^', 0),
+    (0x2192, 0x2192, b'>', 0), (0x2193, 0x2193, b'v', 0), (0x2211, 0x2211, b'S', 0),
+    (0x2215, 0x2215, b'/', 0), (0x2216, 0x2216, b'\\', 0), (0x2217, 0x2217, b'*', 0),
+    (0x221A, 0x221A, b'v', 0), (0x221E, 0x221E, b'8', 0), (0x221F, 0x221F, b'L', 0),
+    (0x2223, 0x2223, b'|', 0), (0x2229, 0x2229, b'n', 0), (0x2236, 0x2236, b':', 0),
+    (0x223C, 0x223C, b'~', 0), (0x2248, 0x2248, b'~', 0), (0x2261, 0x2261, b'=', 0),
+    (0x2264, 0x2265, b'=', 0), (0x2303, 0x2303, b'^', 0), (0x2320, 0x2321, b'(', 1),
+    (0x2329, 0x2329, b'<', 0), (0x232A, 0x232A, b'>', 0), (0x250C, 0x250C, b'+', 0),
+    (0x2510, 0x2510, b'+', 0), (0x2514, 0x2514, b'+', 0), (0x2518, 0x2518, b'+', 0),
+    (0x251C, 0x251C, b'+', 0), (0x2524, 0x2524, b'+', 0), (0x252C, 0x252C, b'T', 0),
+    (0x2534, 0x2534, b'+', 0), (0x253C, 0x253C, b'+', 0), (0x2550, 0x2550, b'=', 0),
+    (0x2552, 0x255D, b'+', 0), (0x2564, 0x2566, b'T', 0), (0x256A, 0x256C, b'+', 0),
+    (0x2584, 0x2584, b'_', 0), (0x25B2, 0x25B2, b'^', 0), (0x25BA, 0x25BA, b'>', 0),
+    (0x25C4, 0x25C4, b'<', 0), (0x25CB, 0x25CB, b'0', 0), (0x25D9, 0x25D9, b'0', 0),
+    (0x263A, 0x263B, b'O', 0), (0x263C, 0x263C, b'0', 0), (0x2640, 0x2640, b'+', 0),
+    (0x2642, 0x2642, b'>', 0), (0x266A, 0x266B, b'd', 0), (0x2713, 0x2713, b'V', 0),
+    (0x2758, 0x2758, b'|', 0), (0x3007, 0x3007, b'O', 0), (0x3008, 0x3008, b'<', 0),
+    (0x3009, 0x3009, b'>', 0), (0x301A, 0x301A, b'[', 0), (0x301B, 0x301B, b']', 0),
+    (0xFF01, 0xFF0C, b'!', 1), (0xFF0E, 0xFF1E, b'.', 1), (0xFF20, 0xFF5E, b'@', 1),
+];
+
+/// A character as Windows' best fit hands it to a program that reads its command line in an
+/// ANSI code page (`BEST_FIT`), or itself.
+fn best_fit(c: char) -> char {
+    let u = c as u32;
+    if u < 0x80 {
+        return c;
+    }
+    match BEST_FIT.binary_search_by(|&(lo, hi, _, _)| if hi < u { std::cmp::Ordering::Less } else if lo > u { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }) {
+        Ok(i) => {
+            let (lo, _, to, step) = BEST_FIT[i];
+            char::from(to + if step == 1 { (u - lo) as u8 } else { 0 })
+        }
+        Err(_) => c,
+    }
+}
+
+/// A character as a token is JUDGED on its fold: its best fit, or nothing for a `"` the fold
+/// made (that program's own parser takes it as a quote and drops it: `＂--password＂` is
+/// `--password` to it). Quote runs read the original characters instead (`quote_kind`).
+fn judged_char(c: char) -> Option<char> {
+    // An odd character (a combining mark, a format character) stays itself: a token holding one
+    // is judged as such (hidden, or a drive path's hint), whatever its fold.
+    if odd(c) {
+        return Some(c);
+    }
+    let b = best_fit(c);
+    (b != '"' || c == '"').then_some(b)
+}
+
+/// A token's text as such a program reads it (`judged_char`).
+fn fold(v: &str) -> String {
+    v.chars().filter_map(judged_char).collect()
+}
+
+/// How many bytes of the original text the first `n` bytes of its fold stand for (a prefix shown
+/// ends on a character of the original).
+fn unfolded_len(v: &str, n: usize) -> usize {
+    let mut f = 0;
+    for (i, c) in v.char_indices() {
+        if f >= n {
+            return i;
+        }
+        f += judged_char(c).map_or(0, char::len_utf8);
+    }
+    v.len()
+}
+
+/// Each token judged twice, as written and on its best-fit fold (`classify` both times), and
+/// shown only as far as BOTH readings show it: a look-alike (`／pass`, `--password＝`) arms and
+/// hides what follows as its ASCII twin does, and nothing shows that the reading as written would
+/// hide (default-deny: a look-alike option is not shown as an option). A line without such
+/// characters is judged exactly as before.
+fn judged(tokens: &[Token], cut: bool) -> Vec<Out> {
+    let as_written = classify(tokens, cut);
+    if tokens.iter().all(|t| t.text.chars().all(|c| judged_char(c) == Some(c))) {
+        return as_written;
+    }
+    let folded: Vec<Token> = tokens.iter().map(|t| Token { text: fold(&t.text), ..t.clone() }).collect();
+    let by_fold = classify(&folded, cut).into_iter().zip(tokens.iter().zip(&folded)).map(|(o, (t, f))| unfold(o, &t.text, &f.text));
+    as_written
+        .into_iter()
+        .zip(by_fold)
+        .map(|(a, b)| match (a, b) {
+            (Out::Keep, o) | (o, Out::Keep) => o,
+            (Out::Prefix(x), Out::Prefix(y)) => Out::Prefix(x.min(y)),
+            (Out::Built(x), Out::Built(y)) if x == y => Out::Built(x),
+            _ => Out::Mask,
+        })
+        .collect()
+}
+
+/// An outcome judged on a folded token's text, for its original text.
+fn unfold(o: Out, original: &str, folded: &str) -> Out {
+    if original == folded {
+        return o;
+    }
+    match o {
+        Out::Prefix(n) => Out::Prefix(unfolded_len(original, n)),
+        Out::Built(_) => Out::Mask,
+        o => o,
+    }
 }
 
 /// The tokens as Windows reads a command line (`CommandLineToArgvW`): the program up to the next
@@ -554,7 +886,8 @@ fn url(v: &str) -> Option<String> {
 /// more parts, one separator kind (`;` or `&`), every non-empty part a pair with a name of ASCII
 /// letters, digits (at most 2), spaces (at most 2), `_ . -` (at most 32, starting with a letter)
 /// and a value that is not empty or only `=`, and none of `{ } ' "` anywhere. A part holding a
-/// secret name part anywhere (its name or its value) hides everything after it too. None (the whole value one mark) otherwise.
+/// secret name part anywhere (its name or its value) hides everything after it too. None (the
+/// whole value one mark) otherwise.
 fn pairs(v: &str) -> Option<String> {
     if !v.contains('=') || v.contains(['{', '}', '\'', '"']) || v.chars().any(odd_not_space) {
         return None;
@@ -618,7 +951,7 @@ enum Before {
     /// `dash`: a `--name` or `-x` option (after which a `/Letters` token is a value).
     Option { secret: bool, dash: bool },
     /// A token hidden as a POSSIBLE option (a `-x` right after another option, a forced or
-    /// unreadable option, a PowerShell-dash token, a `/` word after one of those): it may take
+    /// unreadable option, a token led by another dash, a `/` word after one of those): it may take
     /// the next token as its value, so it vouches for nothing. The invariant (tested as a
     /// property): after such a token, nothing of the next token shows unless that token is safe
     /// by its OWN shape (a `--name`, a path by the path rule, a URL's scheme and host, pair
@@ -665,9 +998,9 @@ fn arms(v: &str) -> bool {
     if matches!(low.as_str(), "bearer" | "basic") || low.ends_with("authorization:") {
         return true;
     }
-    // PowerShell takes U+2010, U+2013, U+2014, U+2015 and U+2212 as a dash too.
+    // PowerShell, and a program reading its line in an ANSI code page, take these as `-` too.
     let dashed;
-    let v = match v.strip_prefix(['\u{2010}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}']) {
+    let v = match v.strip_prefix(OTHER_DASHES) {
         Some(r) => {
             dashed = format!("-{r}");
             dashed.as_str()
@@ -690,10 +1023,10 @@ fn arms(v: &str) -> bool {
     name.is_empty() || secret_name(name) || !name_ok(name)
 }
 
-/// A token led by a dash of any kind (`-`, or one of PowerShell's): when such a token is HIDDEN,
-/// it arms the next one, whatever its name (it may be an option taking the next as its value).
+/// A token led by `-` or one of the other dashes (`DASHES`): when such a token is HIDDEN, it arms
+/// the next one, whatever its name (it may be an option taking the next as its value).
 fn dash_led(v: &str) -> bool {
-    v.starts_with(['-', '\u{2010}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}'])
+    v.starts_with(DASHES)
 }
 
 /// Each token's fate, in order.
@@ -709,7 +1042,7 @@ fn classify(tokens: &[Token], cut: bool) -> Vec<Out> {
         } else if std::mem::take(&mut secret_next) {
             // Hidden whatever it looks like; still arming when it is itself such a word.
             secret_next = arms(v);
-            if v.starts_with(['-', '/', '\u{2010}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}']) {
+            if v.starts_with(DASHES) || v.starts_with('/') {
                 before = Before::MaybeOption;
             }
             Out::Mask
@@ -721,8 +1054,8 @@ fn classify(tokens: &[Token], cut: bool) -> Vec<Out> {
                     Out::Keep
                 }
                 Some((name, val)) if name_ok(name) => {
-                    // A secret name with an empty value (`--password= x`; only odd characters count as
-                    // empty): its value is the next token.
+                    // A secret name with an empty value (`--password= x`; only odd characters
+                    // count as empty): its value is the next token.
                     secret_next = val.chars().all(odd) && secret_name(name);
                     attached(v, 2 + name.len() + 1, val, secret_name(name))
                 }
@@ -776,8 +1109,9 @@ fn classify(tokens: &[Token], cut: bool) -> Vec<Out> {
             }
         } else {
             secret_next = arms(v);
-            // A PowerShell-dash token, and any `/word` hidden as a value: possible options.
-            if v.starts_with(['\u{2010}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '/']) {
+            // A token led by one of the other dashes, and any `/word` hidden as a value: possible
+            // options.
+            if v.starts_with(OTHER_DASHES) || v.starts_with('/') {
                 before = Before::MaybeOption;
             }
             value(v, prev)
@@ -812,7 +1146,7 @@ fn render(tokens: &[Token], outs: &[Out], groups: Option<&[usize]>) -> Masked {
     let mut last_hidden_group: Option<usize> = None;
     for (k, (t, o)) in tokens.iter().zip(outs).enumerate() {
         let group = groups.map(|g| g[k]);
-        if *o == Out::Mask && group.is_some() && group == last_hidden_group {
+        if *o == Out::Gone || (*o == Out::Mask && group.is_some() && group == last_hidden_group) {
             continue;
         }
         // A token whose tail is hidden (a shown option name) holds the group's mark already.
@@ -828,9 +1162,9 @@ fn render(tokens: &[Token], outs: &[Out], groups: Option<&[usize]>) -> Masked {
             Out::Prefix(n) => {
                 kept += 1;
                 masked += 1;
-                format!("{}{MASK}", &t.text[..*n])
+                format!("{}{MASK}", t.text.get(..*n).unwrap_or_default())
             }
-            Out::Mask => {
+            Out::Mask | Out::Gone => {
                 masked += 1;
                 MASK.to_string()
             }
@@ -838,6 +1172,12 @@ fn render(tokens: &[Token], outs: &[Out], groups: Option<&[usize]>) -> Masked {
                 kept += 1;
                 masked += b.matches(MASK).count();
                 b.clone()
+            }
+            Out::Raw(r) => {
+                kept += 1;
+                masked += r.matches(MASK).count();
+                line.push_str(r);
+                continue;
             }
         };
         if shown.contains(char::is_whitespace) || shown.is_empty() {
@@ -849,4 +1189,813 @@ fn render(tokens: &[Token], outs: &[Out], groups: Option<&[usize]>) -> Masked {
         }
     }
     Masked { line, masked, kept }
+}
+
+// ---------- the secret-only mode ----------
+
+/// How many folds deep a token holding a command line of its own (`cmd /c "..."`) is read again;
+/// a deeper one is hidden whole.
+const FOLDS: usize = 3;
+
+/// The quote kind (`'` or `"`) a character is to a reader of a quoted value: the ASCII quotes,
+/// PowerShell's curly ones, and every character Windows' best fit turns into one (`＂`, `″`).
+fn quote_kind(c: char) -> Option<char> {
+    match c {
+        '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => Some('\''),
+        '"' | '\u{201C}' | '\u{201D}' | '\u{201E}' => Some('"'),
+        _ => Some(best_fit(c)).filter(|b| matches!(b, '"' | '\'')),
+    }
+}
+
+/// The quote left open at the end of a text, read from `open` (None: nothing open at its start):
+/// a quote opens, one of the same kind closes, and a doubled one inside is one literal quote
+/// (PowerShell's `'Hunter''s'`), never a close; a quote of the other kind inside is text.
+fn quote_state(v: &str, mut open: Option<char>) -> Option<char> {
+    let mut it = v.chars().peekable();
+    while let Some(c) = it.next() {
+        let Some(k) = quote_kind(c) else { continue };
+        match open {
+            None => open = Some(k),
+            Some(o) if o == k => {
+                if it.peek().and_then(|n| quote_kind(*n)) == Some(k) {
+                    it.next();
+                } else {
+                    open = None;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    open
+}
+
+/// The quote a value opens and leaves open in its own token (`'Hunter`, `a'Zq`, `-p'a`,
+/// `'Hunter''s`): the tokens after it are hidden up to the one that closes it.
+fn opens(v: &str) -> Option<char> {
+    quote_state(v, None)
+}
+
+/// The line as written with ONLY its secrets hidden (an app's `--private`; the header's
+/// "SECRET-ONLY MODE" says what is hidden and what this cannot promise); `cut`: it may have been
+/// shortened by the caller.
+pub fn mask_secrets(line: &str, cut: bool) -> Masked {
+    let (tokens, unbalanced) = windows_tokens(line);
+    let (mut outs, groups) = secret_outs(line, &tokens, 0, false);
+    // An open quote runs to the end of the line inside the last token, where another reader may
+    // split it anywhere: nothing of it shows. (The rest of a line handed to `cmd /c` was read as
+    // a line of its own, its open quote with it; cut, it is hidden whole.)
+    if let Some(last) = outs.iter().rposition(|o| *o != Out::Gone) {
+        let tail_read = last + 1 < outs.len();
+        if cut || (unbalanced && !tail_read) {
+            outs[last] = Out::Mask;
+        }
+    }
+    render(&tokens, &outs, Some(&groups))
+}
+
+/// Each token's fate in the secret-only mode, and its mark group (a hidden value's open quote
+/// and the digit groups after a hidden number run on in the group of the token they follow).
+/// `text`: what the tokens were read from; `depth`: how many folds deep (`scrub`, `cmd_rest`);
+/// `arg`: the text is ONE argument folded (a quoted value with spaces), where a secret key's
+/// value or an `Authorization:` header hides everything after it (not so in the rest of a line
+/// given to `cmd /c`, which is a whole command line).
+fn secret_outs(text: &str, tokens: &[Token], depth: usize, arg: bool) -> (Vec<Out>, Vec<usize>) {
+    let mut outs = Vec::with_capacity(tokens.len());
+    let mut groups = Vec::with_capacity(tokens.len());
+    // Judged on its best-fit fold (`fold`), shown as written (`unfold`).
+    let folded: Vec<String> = tokens.iter().map(|t| fold(&t.text)).collect();
+    // `'PW' | ConvertTo-SecureString`: the quoted string piped into it is its plain text.
+    let piped: Vec<bool> = (0..tokens.len())
+        .map(|k| folded.get(k + 1).is_some_and(|p| p == "|") && folded.get(k + 2).is_some_and(|n| n.to_ascii_lowercase().contains(SECURE_STRING)) && tokens[k].text.starts_with(|c| quote_kind(c).is_some()))
+        .collect();
+    let (mut secret_next, mut user_next, mut key_next, mut rest) = (false, false, false, false);
+    let (mut set_verb, mut set_value, mut auth, mut reg_name, mut reg_secret, mut login) = (false, false, false, false, false, false);
+    let mut quote: Option<(char, usize)> = None;
+    let mut digits: Option<usize> = None;
+    let mut rule = Rule::Other;
+    let mut prog = String::new();
+    let (mut pw, mut pw_login) = (Pw::Unknown, false);
+    let mut program_next = true;
+    // A wrapper's positionals still to pass before the one that names the program it runs; an
+    // interpreter, whose first script names it.
+    let (mut launch, mut script): (Option<u8>, bool) = (None, false);
+    // `cmd /c REST`: REST read as a line of its own, shown from the token after `/c`.
+    let mut tail: Option<(usize, String)> = None;
+    for (k, t) in tokens.iter().enumerate() {
+        let v = folded[k].as_str();
+        let low = v.to_ascii_lowercase();
+        if let Some((from, r)) = &tail {
+            outs.push(if k == *from { Out::Raw(r.clone()) } else { Out::Gone });
+            groups.push(k);
+            continue;
+        }
+        let armed = std::mem::take(&mut secret_next);
+        let user = std::mem::take(&mut user_next);
+        let key = std::mem::take(&mut key_next);
+        let scheme = std::mem::take(&mut auth);
+        let named = std::mem::take(&mut reg_name);
+        let run_digits = digits.take();
+        let mut group = k;
+        // A program is named in program position (the line's or a fold's first token, after `&`,
+        // `|`, `;`, `{`, `(`, also inside a token: `dir&&net`, `Get-X;net`), by the token a
+        // wrapper or an interpreter runs (`wsl mysql`, `start mysql`, `call net`, `ssh host mysql`,
+        // `docker exec db mysql`, `cargo run -- x`, `python deploy.py`), and by any token that
+        // names a known password program (`... sqlcmd -P X`): from there on its rules apply.
+        let separator = matches!(v, "&" | "&&" | "|" | "||" | ";" | "{" | "(");
+        let positional = !separator && !is_option(v);
+        let joined = v.rfind(['&', '|', ';']).map(|i| &v[i + 1..]).filter(|r| !r.is_empty() && !r.contains(['=', ':']));
+        let name = joined.unwrap_or(v);
+        let by_launch = positional && launch == Some(0);
+        let by_script = positional && script && has_script_extension(v);
+        let by_known = positional && known_pw_program(name);
+        let names_program = (std::mem::take(&mut program_next) && !separator) || by_launch || by_script || by_known || joined.is_some();
+        if positional && !names_program {
+            launch = launch.map(|n| n.saturating_sub(1));
+        }
+        if names_program {
+            prog = program_name(name);
+            rule = if matches!(prog.as_str(), "net" | "net1") { Rule::Net } else { Rule::Other };
+            (set_verb, set_value, reg_secret, login) = (prog == "setx", false, false, false);
+            launch = match prog.as_str() {
+                "start" | "call" | "env" | "winpty" | "busybox" | "sudo" | "nohup" | "wsl" | "time" => Some(0),
+                "ssh" => Some(1),
+                _ => None,
+            };
+            script = INTERPRETERS.contains(&prog.as_str());
+        }
+        if matches!(prog.as_str(), "docker" | "podman") && matches!(low.as_str(), "exec" | "run") {
+            launch = Some(1);
+        }
+        program_next = separator || v.ends_with([';', '&', '|', '{', '(']) || (v == "--" && matches!(prog.as_str(), "cargo" | "kubectl" | "npm" | "npx" | "yarn" | "pnpm" | "dotnet"));
+        if names_program || pw_login != login {
+            (pw, pw_login) = (Pw::of(&prog, login), login);
+        }
+        let o = if rest {
+            Out::Mask
+        } else if let Some((kind, g)) = quote {
+            // Inside a hidden value's open quote: hidden up to the token that closes it.
+            group = g;
+            quote = quote_state(&t.text, Some(kind)).map(|k| (k, g));
+            Out::Mask
+        } else if let Some(g) = run_digits.filter(|_| digit_group(v)) {
+            group = g;
+            digits = Some(g);
+            Out::Mask
+        } else if t.text.chars().any(|c| c != ' ' && c != '\t' && odd(c)) {
+            // Such a character can make one argument look like several: hidden whole, and what
+            // follows may be its value.
+            secret_next = true;
+            Out::Mask
+        } else if let Some(eq) = v.find('=').filter(|_| set_value && is_option(v)) {
+            // `gh secret set API_TOKEN --body=X`: the value set, attached to the next option.
+            set_value = false;
+            quote = opens(&t.text).map(|q| (q, k));
+            Out::Prefix(eq + 1)
+        } else if bare(v) != v && short_secret(bare(v), &prog, pw).is_some() {
+            // A quoted attached password (`& mysql '-pX'`, `'-uroot','-pX'` split by spaces).
+            Out::Mask
+        } else if let Some(l) = list_secrets(v, &prog, pw).filter(|_| !v.contains([' ', '\t'])) {
+            // `-ArgumentList '-p','X'`, `@('-p','X')`, `'-uroot','-pX'`.
+            Out::Built(l)
+        } else if armed || piped[k] || (set_value && !is_option(v)) {
+            // A secret's value, whatever it looks like; it arms the next when it is itself such a
+            // word (after `Authorization:`, a scheme word arms its credentials).
+            set_value = false;
+            secret_next = opt_arms(v, pw) || head_arms(&prog, v) || (scheme && v.len() <= 20 && v.bytes().all(|b| b.is_ascii_alphabetic()));
+            user_next = user_option(v);
+            quote = opens(&t.text).map(|q| (q, k));
+            if digit_group(v) {
+                digits = Some(k);
+            }
+            Out::Mask
+        } else if key && matches!(v, "=" | ":" | "=>" | ":=") {
+            // `Password = x`, `password => x`, `Password := x`: a secret key, its separator alone,
+            // then its value (inside a folded argument, everything after it, as for an attached
+            // value).
+            secret_next = true;
+            rest = arg;
+            Out::Keep
+        } else if let Some(sep) = ["=>", ":=", "=", ":"].iter().find(|s| key && v.len() > s.len() && v.starts_with(**s)) {
+            // `Password =x`.
+            rest = arg;
+            quote = opens(&t.text).map(|q| (q, k));
+            Out::Prefix(sep.len())
+        } else if !names_program && rule.positional(v) == Some(true) {
+            // `net use \\srv\share PW`, `net user bob PW`, `ConvertTo-SecureString PW`.
+            quote = opens(&t.text).map(|q| (q, k));
+            Out::Mask
+        } else if prog == "cmd" && matches!(low.as_str(), "/c" | "/k" | "/r") && k + 1 < tokens.len() {
+            tail = Some((k + 1, cmd_rest(&text[tokens[k + 1].start..], depth)));
+            Out::Keep
+        } else if let Some(at) = user_colon(v, user) {
+            quote = opens(&t.text).map(|q| (q, k));
+            Out::Prefix(at)
+        } else if let Some(n) = short_secret(v, &prog, pw) {
+            secret_next = opt_arms(v, pw);
+            quote = opens(&t.text).map(|q| (q, k));
+            Out::Prefix(n)
+        } else if let Some(at) = rule.attached(v).filter(|_| !v.contains([' ', '\t'])) {
+            // `-String:PW`, `ConvertTo-SecureString('PW')`.
+            quote = opens(&t.text).map(|q| (q, k));
+            Out::Prefix(at)
+        } else {
+            let s = scrub(v, depth);
+            let authorization = low.ends_with("authorization:") || s.auth;
+            secret_next = s.arms || opt_arms(v, pw) || opt_arms(bare(v), pw) || head_arms(&prog, v) || rule.arms(v) || (prog == "reg" && reg_secret && low == "/d");
+            auth = authorization;
+            // Inside a folded argument, everything after a secret key's value or an
+            // `Authorization:` header.
+            rest = arg && (s.hit || authorization);
+            user_next = user_option(v);
+            quote = if s.hit { opens(&t.text).map(|q| (q, k)) } else { None };
+            key_next = !s.hit && s.out == Out::Keep && trailing_key(v);
+            if low.contains(SECURE_STRING) {
+                rule = Rule::SecureString;
+            }
+            if low == "login" {
+                login = true;
+            }
+            // `... set NAME VALUE`, `config NAME VALUE`, `setx NAME VALUE`, `nuget setapikey
+            // VALUE`, `redis-cli AUTH VALUE`, `reg add ... /v DefaultPassword /d VALUE`.
+            if matches!(low.as_str(), "set" | "config") {
+                set_verb = true;
+            } else if low == "setapikey" || (prog == "redis-cli" && low == "auth") || (set_verb && !is_option(v) && !v.contains('=') && trailing_key(v)) {
+                set_value = true;
+            }
+            if prog == "reg" {
+                if named {
+                    reg_secret = trailing_key(v);
+                }
+                reg_name = low == "/v";
+            }
+            s.out
+        };
+        outs.push(unfold(o, &t.text, v));
+        groups.push(group);
+    }
+    (outs, groups)
+}
+
+/// The rest of a line handed to `cmd /c` (or `/k`, `/r`) read as a command line of its own, as cmd
+/// reads it: a quote at its start and the last quote in it dropped, then the rules over again (one
+/// fold deeper); shown with those quotes as written.
+fn cmd_rest(rest: &str, depth: usize) -> String {
+    let rest = rest.trim_end();
+    if depth + 1 > FOLDS {
+        return MASK.to_string();
+    }
+    let (inner, quoted) = match rest.strip_prefix('"') {
+        Some(r) => match r.rfind('"') {
+            Some(i) => (format!("{}{}", &r[..i], &r[i + 1..]), true),
+            None => (r.to_string(), true),
+        },
+        None => (rest.to_string(), false),
+    };
+    let (tokens, open) = windows_tokens(&inner);
+    let shown = folded(&inner, &tokens, open, depth + 1, false).unwrap_or(inner);
+    if quoted { format!("\"{shown}\"") } else { shown }
+}
+
+/// A token with PowerShell's array brackets, its quotes and a trailing comma taken off (`'-p',`
+/// in `-ArgumentList '-p','X'`, `@('-p',` in `@('-p', 'X')`).
+fn bare(v: &str) -> &str {
+    v.trim_start_matches('@').trim_start_matches('(').trim_end_matches(')').trim_end_matches(',').trim_matches(['\'', '"'])
+}
+
+/// Whether a token is an option (led by a dash or a `/`; `//srv/share` and `//host/:key` are
+/// paths).
+fn is_option(v: &str) -> bool {
+    v.starts_with(DASHES) || (v.starts_with('/') && !v.starts_with("//"))
+}
+
+/// The lower-case name of the program a token names (its last path part, `.exe` dropped).
+fn program_name(v: &str) -> String {
+    // cmd's `@` (echo off) and PowerShell's quoted command name (`& 'net'`) are no part of it.
+    let v = v.trim_matches(['\'', '"']).trim_start_matches('@');
+    let file = v.rsplit(['\\', '/']).next().unwrap_or(v).to_ascii_lowercase();
+    file.strip_suffix(".exe").unwrap_or(&file).to_string()
+}
+
+/// Whether a token names a known password program (`PW_SEPARATED`, `PW_ATTACHED`), as
+/// `program_name` reads it, without building the name (it is asked of every positional token).
+fn known_pw_program(v: &str) -> bool {
+    let v = v.trim_matches(['\'', '"']).trim_start_matches('@');
+    let file = v.rsplit(['\\', '/']).next().unwrap_or(v);
+    let name = file.len().checked_sub(4).filter(|&i| file.get(i..).is_some_and(|e| e.eq_ignore_ascii_case(".exe"))).map_or(file, |i| &file[..i]);
+    PW_SEPARATED.iter().chain(PW_ATTACHED).any(|p| p.eq_ignore_ascii_case(name))
+}
+
+/// Interpreters and launchers: the first script they are given names the program that runs (an
+/// unknown one, so its `-p X` hides), never the interpreter's own rule.
+const INTERPRETERS: &[&str] = &["python", "python3", "py", "pythonw", "node", "java", "javaw", "ruby", "perl", "php", "deno", "bun", "cscript", "wscript", "rscript", "dotnet"];
+
+/// Whether a token names a script or a program an interpreter runs (`deploy.py`, `cli.js`,
+/// `app.jar`, `app.dll`).
+fn has_script_extension(v: &str) -> bool {
+    let low = v.to_ascii_lowercase();
+    let low = low.trim_matches(['\'', '"']);
+    ["py", "pyw", "js", "mjs", "cjs", "ts", "jar", "rb", "pl", "php", "vbs", "wsf", "r", "dll"].iter().any(|e| low.len() > e.len() + 1 && low.ends_with(e) && low.as_bytes()[low.len() - e.len() - 1] == b'.')
+}
+
+/// `ConvertTo-SecureString`, as a token holds it (in lower case).
+const SECURE_STRING: &str = "convertto-securestring";
+
+/// Programs known to take a password in a SEPARATED `-p`, `-P`, `-k` or `-K` (`sshpass -p PW`,
+/// `sqlcmd -P PW`, `openssl enc -k PW`, `mysql -p` as the reviews planted it); `docker`,
+/// `podman` and `az` after `login` too.
+const PW_SEPARATED: &[&str] = &[
+    "mysql", "mysqldump", "mysqladmin", "mysqlsh", "mysqlpump", "mysqlimport", "mysqlcheck", "mysqlbinlog", "mysqlslap", "mariadb", "mariadb-dump", "sshpass", "psexec", "psexec64", "paexec", "sqlcmd", "bcp", "osql", "isql", "zip", "unzip", "openssl", "mongo", "mongosh", "mongodump",
+    "mongorestore", "mongoexport", "mongoimport",
+];
+
+/// Programs known to take a password ATTACHED (`-pPW`, `-PPW`, `-hpPW`).
+const PW_ATTACHED: &[&str] = &["mysql", "mysqldump", "mysqladmin", "mysqlsh", "mysqlpump", "mysqlimport", "mysqlcheck", "mysqlbinlog", "mysqlslap", "mariadb", "mariadb-dump", "7z", "7za", "7zr", "7zz", "7zg", "rar", "unrar", "winrar", "zip", "unzip", "sshpass", "sqlcmd", "bcp", "osql"];
+
+/// Programs whose `-p`, `-P`, `-k`, `-K` take no secret (a port, a package, a profile, a sort
+/// key, a service group, `-pthread`, `-preset`): those options show as written.
+const NOT_PW: &[&str] = &[
+    "svchost", "mkdir", "curl", "wget", "ssh", "scp", "sftp", "docker", "podman", "az", "cargo", "rustc", "pytest", "py.test", "sort", "java", "javaw", "javac", "gcc", "g++", "cc", "c++", "clang",
+    "clang++", "ld", "netstat", "git", "npm", "npx", "yarn", "pnpm", "pip", "pip3", "python", "python3", "py", "node", "ffmpeg", "ffprobe", "tar", "wsl", "ping", "make", "cmake", "msbuild",
+    "dotnet", "cl", "link", "psql", "pg_dump", "kubectl", "helm", "go",
+];
+
+/// What the program in hand does with `-p`, `-P`, `-k`, `-K`.
+#[derive(Clone, Copy, PartialEq)]
+enum Pw {
+    /// A known password taker (`PW_SEPARATED`, `PW_ATTACHED`): `separated`, `attached`.
+    Known { separated: bool, attached: bool },
+    /// Known to take none (`NOT_PW`).
+    None,
+    /// Not known: a separated value is hidden; an attached one unless it reads as a lower-case
+    /// word option (`-pthread`, `-preset`, `-pedantic`, `-path`).
+    Unknown,
+}
+
+impl Pw {
+    fn of(prog: &str, login: bool) -> Pw {
+        let separated = PW_SEPARATED.contains(&prog) || (login && matches!(prog, "docker" | "podman" | "az"));
+        let attached = PW_ATTACHED.contains(&prog);
+        if separated || attached {
+            Pw::Known { separated, attached }
+        } else if NOT_PW.contains(&prog) {
+            Pw::None
+        } else {
+            Pw::Unknown
+        }
+    }
+}
+
+/// Whether a shown option takes a secret by its program's own rule: the LDAP tools' `-w` (and
+/// ldappasswd's `-s`, its new password), `redis-cli -a`, `ssh-keygen -N`, PowerShell's `-e`,
+/// `-ec`, `-ea` and any prefix of `-EncodedCommand` / `-EncodedArguments` (a whole command, in
+/// base64; PowerShell takes `/` as an option lead too).
+fn head_arms(prog: &str, v: &str) -> bool {
+    let lead = v.strip_prefix(DASHES).map(|r| r.strip_prefix(DASHES).unwrap_or(r));
+    let ps = matches!(prog, "powershell" | "pwsh");
+    let Some(name) = lead.or_else(|| v.strip_prefix('/').filter(|_| ps)) else { return false };
+    let ldap = prog.len() > 4 && prog.starts_with("ldap") && prog[4..].bytes().all(|b| b.is_ascii_lowercase());
+    match prog {
+        _ if ldap => name == "w" || (prog == "ldappasswd" && name == "s"),
+        "redis-cli" => name == "a",
+        "ssh-keygen" => name == "N",
+        _ if ps => {
+            let n = name.to_ascii_lowercase();
+            !n.is_empty() && (n == "ec" || n == "ea" || "encodedcommand".starts_with(&n) || "encodedarguments".starts_with(&n))
+        }
+        _ => false,
+    }
+}
+
+/// A command whose secret goes by position: where it is in reading it.
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    Other,
+    /// `net` (named in program position), its verb next.
+    Net,
+    /// `net use`: 0 before its device or share, 1 after a device (`Z:`, `*`, `LPT1:`), 2 after
+    /// its share (the first other positional, of any shape: `\\srv\share`, `//srv/share`, a URL);
+    /// the positional after the share is the password.
+    NetUse(u8),
+    /// `net user`: the positional after the user name is the password.
+    NetUser { name: bool },
+    /// `ConvertTo-SecureString`: its first positional (or `-String`'s value) is the plain text.
+    SecureString,
+}
+
+impl Rule {
+    /// What the rule makes of a token: Some(true) to hide it (the secret), Some(false) when the
+    /// rule read it but has nothing against it (it then goes through every other check as any
+    /// token does), None when the rule has nothing to say (an option, another command). `*`
+    /// (asking for the password) and a password left out hide nothing; `/user:` shows.
+    fn positional(&mut self, v: &str) -> Option<bool> {
+        let option = is_option(v);
+        match *self {
+            Rule::Net => {
+                *self = match v.to_ascii_lowercase().as_str() {
+                    "use" => Rule::NetUse(0),
+                    "user" | "users" => Rule::NetUser { name: false },
+                    _ => Rule::Other,
+                };
+                Some(false)
+            }
+            Rule::NetUse(stage) if !option => {
+                let device = v == "*" || (v.len() <= 5 && v.ends_with(':') && v[..v.len() - 1].bytes().all(|b| b.is_ascii_alphanumeric()));
+                *self = match stage {
+                    0 if device => Rule::NetUse(1),
+                    0 | 1 => Rule::NetUse(2),
+                    _ => Rule::Other,
+                };
+                Some(stage == 2 && v != "*")
+            }
+            Rule::NetUser { name } if !option => {
+                *self = if name { Rule::Other } else { Rule::NetUser { name: true } };
+                Some(name && v != "*")
+            }
+            Rule::SecureString if !option => {
+                *self = Rule::Other;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a shown option of the rule's command takes the secret (`-String`, any prefix of it
+    /// past `-s`).
+    fn arms(&self, v: &str) -> bool {
+        let name = v.strip_prefix(DASHES).unwrap_or("").to_ascii_lowercase();
+        *self == Rule::SecureString && name.len() >= 2 && "string".starts_with(&name)
+    }
+
+    /// Where the plain text starts in a token that carries it attached: `-String:PW` (any prefix
+    /// of `-String` past `-s`), or `ConvertTo-SecureString('PW')` / `(ConvertTo-SecureString'PW'`
+    /// (anything after the name that is more than closing brackets).
+    fn attached(&self, v: &str) -> Option<usize> {
+        let low = v.to_ascii_lowercase();
+        if let Some(i) = low.find(SECURE_STRING) {
+            let end = i + SECURE_STRING.len();
+            return (!low[end..].trim_end_matches([')', ';']).is_empty()).then_some(end);
+        }
+        let d = v.chars().next().filter(|c| DASHES.contains(c))?;
+        let (name, _) = v[d.len_utf8()..].split_once(':')?;
+        (*self == Rule::SecureString && name.len() >= 2 && "string".starts_with(&name.to_ascii_lowercase()) && v.len() > d.len_utf8() + name.len() + 1).then_some(d.len_utf8() + name.len() + 1)
+    }
+}
+
+/// Whether a token ends with a secret key and nothing after it (`Password`, `{"password"`,
+/// `$pass`, `PASS^WORD`): the separator and its value may come as tokens of their own.
+fn trailing_key(v: &str) -> bool {
+    let v = v.trim_end_matches(['"', '\'', '`']);
+    let start = v.char_indices().rev().find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '^'))).map_or(0, |(i, c)| i + c.len_utf8());
+    let word = v[start..].replace('^', "");
+    !word.is_empty() && key_name(&word)
+}
+
+/// Whether a name holds a secret part as this mode reads names (`secret_name`), with the words
+/// that only look like one taken out first, so the most common lines stay readable: `encod`,
+/// `decod` (`--encoding`, `-Dfile.encoding`), `codegen` (`-C codegen-units=16`), `author`
+/// (`--author`; `authorization` stays), `keyboard`, `seed-version`
+/// (browser switches), `key-file` and `keyfile` (a key's file name is no key). Not for the single
+/// letters `p` and `k`, which only options carry (`opt_arms`).
+fn key_name(n: &str) -> bool {
+    let l = n.to_ascii_lowercase();
+    if matches!(l.trim_start_matches(DASHES), "p" | "k") {
+        return false;
+    }
+    // `authorization` stays a secret name; `author` alone is none.
+    if !secret_name(&l) {
+        return false;
+    }
+    let mut cut = l.replace("authoriz", "authz").replace("authoris", "authz");
+    for w in ["encod", "decod", "codegen", "author", "keyboard", "seed-version", "key-file", "keyfile"] {
+        if cut.contains(w) {
+            cut = cut.replace(w, "");
+        }
+    }
+    secret_name(&cut)
+}
+
+/// What `scrub` made of one token: its fate, whether the next token is a secret's value (a key
+/// with nothing after its `=` or `:`, or `Authorization:` before a bare scheme word), whether a
+/// secret key's value was hidden in it, and whether that key was an `Authorization` header.
+struct Scrubbed {
+    out: Out,
+    arms: bool,
+    hit: bool,
+    auth: bool,
+}
+
+/// One token's secrets hidden by its text: a URL's (`url_secrets`) or a `user:password@host`
+/// one's (`dsn_secrets`); then a token with spaces is a folded command line, read again
+/// (`folded`); a list of quoted items (`'-p','PW'`) by its items (`list_secrets`); else the
+/// value of the first secret key in it.
+fn scrub(v: &str, depth: usize) -> Scrubbed {
+    let text = dsn_secrets(&url_secrets(v));
+    let changed = text != v;
+    let plain = |out| Scrubbed { out, arms: false, hit: false, auth: false };
+    if text.contains([' ', '\t']) {
+        if depth >= FOLDS {
+            return plain(Out::Mask);
+        }
+        let (inner, open) = windows_tokens(&text);
+        return plain(match folded(&text, &inner, open, depth + 1, true) {
+            Some(line) => Out::Built(line),
+            None if changed => Out::Built(text),
+            None => Out::Keep,
+        });
+    }
+    match secret_key(&text) {
+        Some((_, true, auth)) => Scrubbed { arms: true, auth, ..plain(if changed { Out::Built(text) } else { Out::Keep }) },
+        Some((at, false, auth)) => Scrubbed {
+            out: if changed { Out::Built(format!("{}{MASK}", &text[..at])) } else { Out::Prefix(at) },
+            // `Authorization:Bearer X`: the scheme was the attached value, its credentials next.
+            arms: auth && text[at..].bytes().all(|b| b.is_ascii_alphabetic()),
+            hit: true,
+            auth,
+        },
+        None => plain(if changed { Out::Built(text) } else { Out::Keep }),
+    }
+}
+
+/// A comma list of quoted items (`'-p','PW'`, PowerShell's `-ArgumentList`): each item judged
+/// as the token it will be, the item after one that arms hidden; None when it is no such list or
+/// nothing in it is hidden.
+/// PowerShell's array brackets around an item (`@(`, `(` before it, `)` after it) are taken off
+/// before it is judged (`@('-p','X')`, `'-u','x',@('-p','X')`), and an item that is itself an
+/// attached password (`'-pX'`) is hidden too.
+fn list_secrets(v: &str, prog: &str, pw: Pw) -> Option<String> {
+    let items: Vec<&str> = v.split(',').collect();
+    let quoted = |s: &str| s.len() >= 2 && s.starts_with(['\'', '"']) && s.ends_with(['\'', '"']);
+    fn inner_of(s: &str) -> &str {
+        let t = s.trim_start_matches('@').trim_start_matches('(');
+        t.strip_suffix(')').unwrap_or(t)
+    }
+    if items.len() < 2 || !items.iter().all(|s| quoted(inner_of(s))) {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::with_capacity(items.len());
+    let mut armed = false;
+    let mut hid = false;
+    for s in items {
+        let q = inner_of(s);
+        let inner = &q[1..q.len() - 1];
+        if std::mem::take(&mut armed) || short_secret(inner, prog, pw).is_some() || user_colon(inner, false).is_some() {
+            out.push(MASK.to_string());
+            hid = true;
+        } else {
+            armed = opt_arms(inner, Pw::Unknown);
+            out.push(s.to_string());
+        }
+    }
+    hid.then(|| out.join(","))
+}
+
+/// `user:password@host` without a scheme (a DSN: `root:PW@tcp(h:3306)/db`, also after `name=`):
+/// the password, between the first `:` and the last `@`, hidden; the text as it is otherwise (an
+/// e-mail address has no `:`; a drive letter's colon is none).
+fn dsn_secrets(v: &str) -> String {
+    let Some(at) = v.rfind('@').filter(|_| !v.contains("://")) else { return v.to_string() };
+    let from = v[..at].rfind('=').map_or(0, |i| i + 1);
+    let Some(c) = v[from..at].find(':').map(|c| from + c) else { return v.to_string() };
+    let user = &v[from..c];
+    let drive = user.len() == 1 && v[c + 1..].starts_with(['\\', '/']);
+    if user.is_empty() || drive || user.contains(['/', '\\', ' ']) {
+        return v.to_string();
+    }
+    format!("{}{MASK}{}", &v[..c + 1], &v[at..])
+}
+
+/// A folded command line (`text`, read into `tokens`) with only its secrets hidden, the hidden
+/// pieces in a row one mark, a piece with a space in it in quotes; None when nothing of it is
+/// hidden (the token is shown exactly as written).
+fn folded(text: &str, tokens: &[Token], open: bool, depth: usize, arg: bool) -> Option<String> {
+    let (mut outs, _) = secret_outs(text, tokens, depth, arg);
+    if open && let Some(last) = outs.iter_mut().rev().find(|o| **o != Out::Gone) {
+        *last = Out::Mask;
+    }
+    if outs.iter().all(|o| *o == Out::Keep) {
+        return None;
+    }
+    let mut s = String::new();
+    for (t, o) in tokens.iter().zip(&outs) {
+        let piece = match o {
+            Out::Keep => t.text.clone(),
+            Out::Prefix(n) => format!("{}{MASK}", t.text.get(..*n).unwrap_or_default()),
+            Out::Mask => MASK.to_string(),
+            Out::Built(b) => b.clone(),
+            Out::Raw(r) => r.clone(),
+            Out::Gone => continue,
+        };
+        if piece == MASK && s.ends_with(MASK) {
+            continue;
+        }
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        if !matches!(o, Out::Raw(_)) && piece.contains([' ', '\t']) {
+            s.push('"');
+            s.push_str(&piece);
+            s.push('"');
+        } else {
+            s.push_str(&piece);
+        }
+    }
+    Some(s)
+}
+
+/// A URL's secrets hidden, the rest as written: everything from `://` to the last `@` after it
+/// (a password may hold `/`, `#` and `@`), else a port that is not 1 to 5 digits
+/// (`https://admin:Hunter2`). The first `://` of the text decides.
+fn url_secrets(v: &str) -> String {
+    let Some(i) = v.find("://") else { return v.to_string() };
+    let (head, rest) = v.split_at(i + 3);
+    if let Some(j) = rest.rfind('@') {
+        return format!("{head}{MASK}{}", &rest[j..]);
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    // An IPv6 literal's colons are its own: its port comes after the `]`.
+    let from = if authority.starts_with('[') { authority.find(']').map_or(authority.len(), |c| c + 1) } else { 0 };
+    if let Some(c) = authority[from..].find(':').map(|c| from + c) {
+        let port = &authority[c + 1..];
+        if !(1..=5).contains(&port.len()) || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("{head}{}:{MASK}{}", &authority[..c], &rest[end..]);
+        }
+    }
+    v.to_string()
+}
+
+/// The first secret key in a token with a value attached (`--db-password=x`, `/pass:x`,
+/// `Password=x;...`, `"token":"x"`, `?sig=x`, `Authorization:`): where its value starts (after the
+/// `=` or `:`), and whether nothing follows (then the value is the next token). A key is a run of
+/// ASCII letters, digits, `_ . -` and cmd's escape `^` (dropped before it is judged: `PASS^WORD`)
+/// holding a secret name part (`key_name`), then any quotes, spaces or tabs, then `=` or `:` (a
+/// drive letter's colon before `\` or `/` is none). Third: whether the key is an
+/// `Authorization` / `Proxy-Authorization` header.
+fn secret_key(v: &str) -> Option<(usize, bool, bool)> {
+    let b = v.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b'^');
+    let mut i = 0;
+    while i < b.len() {
+        if !word(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && word(b[i]) {
+            i += 1;
+        }
+        let mut j = i;
+        while j < b.len() && matches!(b[j], b'"' | b'\'' | b' ' | b'\t') {
+            j += 1;
+        }
+        let drive = i - start == 1 && j == i && b.get(j) == Some(&b':') && matches!(b.get(j + 1), Some(b'\\' | b'/'));
+        let name = v[start..i].replace('^', "");
+        if j < b.len() && matches!(b[j], b'=' | b':') && !drive && key_name(&name) {
+            let at = j + 1;
+            return Some((at, v[at..].chars().all(|c| matches!(c, '"' | '\'' | ' ' | '\t')), name.to_ascii_lowercase().ends_with("authorization")));
+        }
+        i = j;
+    }
+    None
+}
+
+/// Whether a shown token makes the next one a secret's value: an option with nothing attached
+/// whose name holds a secret part (`key_name`), cannot be read or is empty (`--password`,
+/// `/pass`, `--token=`, `-:`; not a bare `-` or `--`; a `/` name with a letter beyond ASCII,
+/// `/paſſ`, cannot be read), or `Bearer`, `Basic`, `Authorization:`. A bare `-p`, `-P`, `-k` or
+/// `-K` by its program (`Pw`): never for one known to take no secret there (`ssh -p 22`).
+fn opt_arms(v: &str, pw: Pw) -> bool {
+    let low = v.to_ascii_lowercase();
+    if matches!(low.as_str(), "bearer" | "basic") || low.ends_with("authorization:") {
+        return true;
+    }
+    if v == "-" || v == "--" {
+        return false;
+    }
+    let dashed;
+    let v = match v.strip_prefix(OTHER_DASHES) {
+        Some(r) => {
+            dashed = format!("-{r}");
+            dashed.as_str()
+        }
+        None => v,
+    };
+    let (slash, rest) = match (v.strip_prefix("--"), v.strip_prefix('-'), v.strip_prefix('/')) {
+        (Some(r), _, _) | (None, Some(r), _) => (false, r),
+        (None, None, Some(r)) => (true, r),
+        _ => return false,
+    };
+    let (name, value) = rest.split_once([':', '=']).unwrap_or((rest, ""));
+    if !value.is_empty() {
+        return false;
+    }
+    if !slash && matches!(name, "p" | "P" | "k" | "K") {
+        return !matches!(pw, Pw::None | Pw::Known { separated: false, .. });
+    }
+    // `/k` is cmd's keep-open switch, which takes no value; schtasks' `/rp` and `/p` are
+    // passwords. A `/` name that holds a separator or a dot is a path, never an option.
+    let path = name.contains(['/', '\\', '.']);
+    let unreadable = if slash { !path && !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '?' | '_' | '-')) } else { !name_ok(name) };
+    let secret = if slash { !name.eq_ignore_ascii_case("k") && (secret_name(name) || name.eq_ignore_ascii_case("rp")) } else { key_name(name) || matches!(name, "p" | "P" | "k" | "K") };
+    name.is_empty() || secret || unreadable
+}
+
+/// A single-dash option written with its value attached, as 7-Zip's, mysql's and sqlcmd's
+/// passwords are (`-pS3cret`): `-p`, `-P`, `-k` or `-K` after any dash, with more after it, rar's
+/// `-hp` (`-hpS3cret`) and the LDAP tools' `-w` (`-wS3cret`); the length of what is shown (the
+/// dash and the letters). By the program (`Pw`): always for a known attached-password taker,
+/// never for one known to take none there (`gcc -pthread`), and for any other program unless
+/// the rest reads as an option word (lower-case letters: `-pthread`, `-path`, `-preset`; after a
+/// capital, letters starting lower-case: `-Password`, `-Port`, `-PassThru`) or an MSBuild
+/// property (`-p:Name=value`).
+fn short_secret(v: &str, prog: &str, pw: Pw) -> Option<usize> {
+    let d = v.chars().next().filter(|c| DASHES.contains(c))?;
+    let rest = &v[d.len_utf8()..];
+    let ldap = prog.len() > 4 && prog.starts_with("ldap") && prog[4..].bytes().all(|b| b.is_ascii_lowercase());
+    if ldap && rest.len() > 1 && rest.starts_with('w') {
+        return Some(d.len_utf8() + 1);
+    }
+    let n = if rest.get(..2).is_some_and(|h| h.eq_ignore_ascii_case("hp")) && rest.len() > 2 {
+        2
+    } else if rest.len() > 1 && rest.starts_with(['p', 'P', 'k', 'K']) {
+        1
+    } else {
+        return None;
+    };
+    let after = &rest[n..];
+    let word = after.bytes().all(|b| b.is_ascii_lowercase()) || (rest.starts_with(['P', 'K']) && n == 1 && after.starts_with(|c: char| c.is_ascii_lowercase()) && after.bytes().all(|b| b.is_ascii_alphabetic()));
+    let property = after.strip_prefix(':').and_then(|p| p.split_once('=')).is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')));
+    let hide = match pw {
+        // A known password taker's attached value is hidden whatever it looks like
+        // (`docker login -pzqlower`).
+        Pw::Known { .. } => true,
+        Pw::None => false,
+        Pw::Unknown => !word && !property,
+    };
+    hide.then_some(d.len_utf8() + n)
+}
+
+/// An option's lead: one or two dashes of any kind (`DASHES`), or a `/`; its length in bytes and
+/// whether it was two dashes.
+fn lead(v: &str) -> Option<(usize, bool)> {
+    let mut it = v.chars();
+    let first = it.next()?;
+    if first == '/' {
+        return Some((1, false));
+    }
+    if !DASHES.contains(&first) {
+        return None;
+    }
+    match it.next().filter(|c| DASHES.contains(c)) {
+        Some(second) => Some((first.len_utf8() + second.len_utf8(), true)),
+        None => Some((first.len_utf8(), false)),
+    }
+}
+
+/// The names of an option whose value may be `user:password`: `u`, and any name ending in `user`
+/// or `username` (`--db-user`, `--proxy-username`; `--user-data-dir` is none).
+fn user_name(n: &str) -> bool {
+    let l = n.to_ascii_lowercase();
+    l == "u" || l.ends_with("user") || l.ends_with("username")
+}
+
+/// An option whose value may be `user:password` (`-u`, `-U`, `--user`, `--proxy-user`,
+/// `--username`, `-User`, `/user`, after any dash), with nothing attached.
+fn user_option(v: &str) -> bool {
+    lead(v).is_some_and(|(n, _)| user_name(&v[n..]))
+}
+
+/// Where a `user:password` value's password starts (after its first `:`, or smbclient's `%`;
+/// a drive letter's colon is none): in the token after a user option (`after`), or attached to
+/// one (`--user=bob:pw`, `--proxy-user=bob:pw`, `-ubob:pw`, `-Ubob%pw`, after any dash). None for
+/// a URL (`url_secrets` has it) or with neither separator.
+fn user_colon(v: &str, after: bool) -> Option<usize> {
+    let from = if after {
+        0
+    } else {
+        let (n, double) = lead(v).filter(|(_, d)| !v.starts_with('/') || !d)?;
+        let r = &v[n..];
+        if double {
+            let eq = r.find('=')?;
+            if !user_name(&r[..eq]) {
+                return None;
+            }
+            n + eq + 1
+        } else if v.starts_with('/') || !r.starts_with(['u', 'U']) || r.len() < 2 {
+            return None;
+        } else {
+            n + 1
+        }
+    };
+    let value = &v[from..];
+    if value.contains("://") {
+        return None;
+    }
+    let skip = if value.len() > 2 && value.as_bytes()[0].is_ascii_alphabetic() && value.as_bytes()[1] == b':' && matches!(value.as_bytes()[2], b'\\' | b'/') { 2 } else { 0 };
+    value[skip..].find([':', '%']).map(|c| from + skip + c + 1)
+}
+
+/// A group of a number written in groups (`4111 1111 1111 1111`, `123 456`): 1 to 6 digits.
+fn digit_group(v: &str) -> bool {
+    (1..=6).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
 }

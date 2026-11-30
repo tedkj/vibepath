@@ -47,7 +47,8 @@
 //! The family's shared plumbing does the rest (`cli_core`: the command table below is what the
 //! parser takes and what `help` says, the envelope, `--out` checked before any work, the panic
 //! document; `cli_guard`: the path rule, the capped reader and the writer; `cli_mask`: an App Paths
-//! value that may be a command line). An error's `message` is always one of the fixed sentences
+//! value that may be a command line, its shape by default, with `--private` as written with only
+//! its secrets hidden, the masker handed the value untouched and only its output cleaned). An error's `message` is always one of the fixed sentences
 //! here or in the shared files: what the caller typed and what came from outside goes beside it, in
 //! `path`, `value`, `detail`, `items` and `state`.
 
@@ -269,6 +270,11 @@ const MADE_REASON_VALUES: &[&str] = &["changed", "read_back", "not_written", "re
 /// What `--private` adds everywhere it is taken.
 const PRIVATE: &str = "Also give other accounts' profile folder names in paths and entries (else C:\\Users\\•••\\...). Your own profile folder, your User PATH and this command line's own environment are always exact.";
 
+/// `which --private`: `PRIVATE`, and an App Paths value that may be a command line as written
+/// with only its secrets hidden (`cli_mask::mask_secrets`; what it cannot promise is VibePort's
+/// list, the family's words).
+const WHICH_PRIVATE: &str = "Also give other accounts' profile folder names in paths and entries (else C:\\Users\\•••\\...). Your own profile folder, your User PATH and this command line's own environment are always exact. And an App Paths entry whose value is no plain path to a file that is there (it may hold a whole command line, typed in by hand) comes as written, with only the values that look like secrets hidden (•••, one mark each; hidden counts them): what follows a password, token or key option (--password X, /pass:X, -pX for a program known to take one that way), a password in a URL or in user:password, a secret's value in Password=X or PGPASSWORD=X, and the like. Now and then a harmless value is hidden too. What it cannot promise to catch, so read a line before you pass it on: a secret given by position or after an option with a harmless name (sqlplus scott/Hunter2, --note \"my password is X\"), a long secret split over several unquoted words (only its first is hidden), a password written in lower-case letters straight after a short option, for a program it does not know (app.exe -psecret), a secret that is encoded or written in a program's own way, a secret in a URL's path (https://hooks.example/services/T0/B0/X) or under a harmless query name, and a secret used as a file, folder, host or program name, or as an option's name. Without --private such a value shows only its shape: the program, option names, local paths and small numbers, every other value hidden.";
+
 const COMMAND: Arg = Arg {
     name: "command",
     ty: Type::Text("command name or path"),
@@ -291,10 +297,10 @@ const WHICH: Cmd = Cmd {
         Opt::value("--started", Type::Text("start time"), Def::None, "With --context <pid>: the process's start as stale gave it (RFC 3339 with milliseconds; Z for UTC is taken too). When the PID belongs to another process by now, the answer is error changed."),
         Opt::value("--shell", Type::Words(SHELL_WORDS), Def::None, "Only this way of starting it: cmd, pwsh (PowerShell 7), powershell (Windows PowerShell 5.1), program (what another program gets when it starts the name through Windows' own process start) or run (the Run box). Left out: all five."),
         Opt::flag("--details", "Also each file match's architecture, version strings, size, time, signature, a Scoop shim's target and the program a script is opened with. Read only from files on this PC's own disks, never through a link, never an online-only file of a cloud folder (placeholder: reading it would download it). The signature is Windows' own check: revocation lists and missing certificates come from Windows' cache only; Windows' own automatic root-certificate update is not switched off and may contact ctldl.windowsupdate.com."),
-        core::private(PRIVATE),
+        core::private(WHICH_PRIVATE),
     ],
     examples: &["which python", "which git --shell cmd --details", "which node --context self", "which python --context 4120 --started 2026-11-24T13:40:00.123+01:00", "which .\\build.cmd --context self --out which.json"],
-    result: "summary (kinds, counts and PATH positions; the command as typed cut to 60 characters, never a path), command (as typed), kind (name | path), context { kind (new | self | process), pid, started, name (the process's exe name), cwd (the current folder the search starts from; null when unknown), state (of context_state_values: read; anything else: not read, so shells is empty), stale (self only: { missing, extra } counts when this environment's PATH is older than the registry's, else null) }, pathext [ the extensions used (the first 50) ], pathext_total, shells [ { shell (of shell_values), winner (the number of the match that runs; null: none found), judged (complete | partial: a folder before the winner, or any folder when nothing won, was not looked in), not_looked_in (how many folders), matches [ { number (1 runs; 0 for a folder not looked in), found (of found_values), path (the file; an App Paths entry's target; a folder not looked in), lossy, source (of source_values), entry ({ hive (machine | user | null: not in the registry now), index (in its hive), position (in this PATH) } for source path_entry, else null), entry_typed (the entry as stored, when it differs from its expansion), extension_added, kind (of kind_values), alias { kind (of alias_values), package, target }, ps_kind (of ps_kind_values) with name and target (a PowerShell command and its module or the command an alias stands for), missing (app_path: the file is not there; the Run box goes past it), judged (app_path: false when its target is off this PC and was not looked at), extra_path and extra_path_total (app_path, with --details: the entries the Run box adds to its PATH, the first 50), shadowed_by (1, or null for the winner and rows that are no match), why (of why_values), reason and detail (not_checked: of reason_values, and Windows' words), details (files, with --details: { read, not_read (of not_read_values), detail and code (Windows' words and error code when the file could not be read), arch, file_version, product, company, size, modified, signature (of signature_values), signer, catalog, revocation_checked (false: Windows' cache had no revocation answer), shim, runs_through, changed (true: the file was written, renamed, replaced or deleted while its signature was checked; signature is then unknown) }) } ], matches_total, more, notes [ of note_values ] } ], suggested_fix (when the Microsoft Store's Python stub wins in cmd over a real Python found later through User PATH: { move (the real Python's User PATH entry as stored), before (the stub's entry) }: the change VibePath's window's Prepare the fix makes; else null), withheld.",
+    result: "summary (kinds, counts and PATH positions; the command as typed cut to 60 characters, never a path), command (as typed), kind (name | path), context { kind (new | self | process), pid, started, name (the process's exe name), cwd (the current folder the search starts from; null when unknown), state (of context_state_values: read; anything else: not read, so shells is empty), stale (self only: { missing, extra } counts when this environment's PATH is older than the registry's, else null) }, pathext [ the extensions used (the first 50) ], pathext_total, shells [ { shell (of shell_values), winner (the number of the match that runs; null: none found), judged (complete | partial: a folder before the winner, or any folder when nothing won, was not looked in), not_looked_in (how many folders), matches [ { number (1 runs; 0 for a folder not looked in), found (of found_values), path (the file; an App Paths entry's target; a folder not looked in), lossy, hidden (app_path with --private, when its value is no plain path to a file that is there: how many values in it are hidden), source (of source_values), entry ({ hive (machine | user | null: not in the registry now), index (in its hive), position (in this PATH) } for source path_entry, else null), entry_typed (the entry as stored, when it differs from its expansion), extension_added, kind (of kind_values), alias { kind (of alias_values), package, target }, ps_kind (of ps_kind_values) with name and target (a PowerShell command and its module or the command an alias stands for), missing (app_path: the file is not there; the Run box goes past it), judged (app_path: false when its target is off this PC and was not looked at), extra_path and extra_path_total (app_path, with --details: the entries the Run box adds to its PATH, the first 50), shadowed_by (1, or null for the winner and rows that are no match), why (of why_values), reason and detail (not_checked: of reason_values, and Windows' words), details (files, with --details: { read, not_read (of not_read_values), detail and code (Windows' words and error code when the file could not be read), arch, file_version, product, company, size, modified, signature (of signature_values), signer, catalog, revocation_checked (false: Windows' cache had no revocation answer), shim, runs_through, changed (true: the file was written, renamed, replaced or deleted while its signature was checked; signature is then unknown) }) } ], matches_total, more, notes [ of note_values ] } ], suggested_fix (when the Microsoft Store's Python stub wins in cmd over a real Python found later through User PATH: { move (the real Python's User PATH entry as stored), before (the stub's entry) }: the change VibePath's window's Prepare the fix makes; else null), withheld.",
     notes: &[
         "A folder that is on another machine (a share, a mapped network drive, or any drive that is not one of this PC's own disks), behind a symbolic link or a junction leading to any of those, a device path, or with a part whose name ends in a dot or a space is never looked in: it is listed as found not_checked with its reason, and judged says partial when it comes before the winner (or when nothing won): a half answer, not a refusal.",
         "The calling program's own folder comes first for a program starting a name: with --context <pid> it is that process's exe's folder; otherwise it depends on the program and is not looked in.",
@@ -891,18 +897,25 @@ impl Lookup for PcFs {
         for (hive, root) in [(Hive::Machine, HKEY_LOCAL_MACHINE), (Hive::User, HKEY_CURRENT_USER)] {
             let key = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{}", wide::lossy(name));
             let Read::Value(v) = env::sys::read_value(root, &key, "", false) else { continue };
-            let target = crate::fsprobe::strip_quotes(&env::sys::expand(&v.raw));
-            if target.is_empty() {
-                continue;
-            }
             let extra = match env::sys::read_value(root, &key, "Path", false) {
-                Read::Value(p) if !p.raw.is_empty() => Some(env::sys::expand(&p.raw)),
+                Read::Value(p) => Some(p.raw),
                 _ => None,
             };
-            out.push(AppPath { hive, target, extra_path: extra, missing: false });
+            out.extend(app_path_entry(hive, &v.raw, extra.as_deref()));
         }
         out
     }
+}
+
+/// An App Paths entry from its two values as the registry holds them: the target is the default
+/// value expanded with its surrounding quotes and spaces stripped (`fsprobe::strip_quotes`, as the
+/// window reads it) and nothing else changed, so a value that holds a command line reaches
+/// `app_path_shown` with every character it has. None when the target is empty. The one way an
+/// entry is made, on this PC and in the tests' fakes alike.
+pub fn app_path_entry(hive: Hive, default: &[u16], path: Option<&[u16]>) -> Option<AppPath> {
+    let target = crate::fsprobe::strip_quotes(&env::sys::expand(default));
+    let extra = path.filter(|p| !p.is_empty()).map(env::sys::expand);
+    (!target.is_empty()).then_some(AppPath { hive, target, extra_path: extra, missing: false })
 }
 
 impl System for ThisPc {
@@ -2103,15 +2116,38 @@ fn reason_code(reason: &str) -> (&'static str, Option<String>) {
 
 /// The App Paths target as shown: a path when the file is there at that exact text (it is a path,
 /// proved), else, since a value written by hand may hold a command line, only its shape
-/// (`cli_mask`: a secret in arguments never shows).
-fn app_path_shown(a: &AppPath, unjudged: bool, sh: &Shown) -> (String, bool, bool) {
+/// (`cli_mask::mask`: a secret in arguments never shows), or with `--private` the value as
+/// written with only its secrets hidden (`cli_mask::mask_secrets`) and how many marks it holds
+/// (the masker's own count; None when no masker read it). (text, lossy, cut, hidden).
+fn app_path_shown(a: &AppPath, unjudged: bool, sh: &Shown) -> (String, bool, bool, Option<usize>) {
     let plain = !a.missing && !unjudged && !a.target.contains(&wide::QUOTE);
     if plain {
-        sh.entry(&a.target, false)
+        let (text, lossy, cut) = sh.entry(&a.target, false);
+        (text, lossy, cut, None)
+    } else if sh.private {
+        // Mask first, clean after. The masker gets the target exactly as the engine holds it: no
+        // quotes put around it, no character dropped or folded, cut on a character (and told so).
+        // A no-break or ideographic space, a newline or a soft hyphen is what it reads as a sign
+        // that one argument poses as several (or `p SECRET` as `-p SECRET`), so masking a cleaned
+        // copy would show the second half of a password. Only its output is cleaned for display,
+        // which can reveal nothing (the marks are plain text).
+        let (text, lossy) = core::lossy(&a.target);
+        let (raw, cut) = raw_cut(&text, ENTRY_MAX);
+        let m = crate::cli_mask::mask_secrets(&raw, cut);
+        (crate::text::clean_max(&m.line, 4 * ENTRY_MAX), lossy, cut, Some(m.masked))
     } else {
         let (text, lossy, cut) = sh.entry(&a.target, false);
         let shown = if text.contains(' ') { crate::cli_mask::mask(&format!("\"{text}\""), cut).line } else { text };
-        (shown, lossy, cut)
+        (shown, lossy, cut, None)
+    }
+}
+
+/// At most `max` characters of `s` as they are (cut on a character, never inside one), and
+/// whether it was cut.
+fn raw_cut(s: &str, max: usize) -> (String, bool) {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => (s[..i].to_string(), true),
+        None => (s.to_string(), false),
     }
 }
 
@@ -2271,7 +2307,11 @@ fn match_row(x: &crate::resolve::Row, winner: Option<&Found>, r: &Resolved, read
         }
         Found::AppPath(a) => {
             let unjudged = reader.unjudged(&a.target);
-            put_path(&mut o, "path", app_path_shown(a, unjudged, sh));
+            let (text, lossy, cut, hidden) = app_path_shown(a, unjudged, sh);
+            put_path(&mut o, "path", (text, lossy, cut));
+            if let Some(n) = hidden {
+                o.set("hidden", n);
+            }
             o.set("source", "app_paths");
             o.set("hive", if a.hive == Hive::Machine { "machine" } else { "user" });
             o.set("missing", a.missing);

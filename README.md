@@ -116,6 +116,22 @@ plus its start time: `stale` gives both, and `which --context <pid> --started <t
 the command line's own environment are shown exactly; other accounts' profile folder names (in
 Machine PATH, other programs' paths, the journal) only with `--private`, and `withheld` says so.
 
+VibePath never reads another program's command line. The one thing in its answers that can be a
+command line is an App Paths entry's value, when it is not a plain path to a file that is there
+(someone may have typed a whole command into it). By default `which` shows only its shape: the
+program, option names, local paths and small numbers, every other value hidden (`•••`). With
+`which --private` it comes as written, with only the values that look like secrets hidden: what
+follows a password, token or key option (`--password X`, `/pass:X`, `-pX` for a program known to
+take one that way), a password in a URL or in `user:password`, a secret's value in `Password=X` or
+`PGPASSWORD=X`, and the like; `hidden` says how many. Now and then a harmless value is hidden too.
+What it cannot promise to catch, so read a line before you pass it on: a secret given by position
+or after an option with a harmless name (`sqlplus scott/Hunter2`, `--note "my password is X"`), a
+long secret split over several unquoted words (only its first is hidden), a password written in
+lower-case letters straight after a short option, for a program it does not know
+(`app.exe -psecret`), a secret that is encoded or written in a program's own way, a secret in a
+URL's path (`https://hooks.example/services/T0/B0/X`) or under a harmless query name, and a secret
+used as a file, folder, host or program name, or as an option's name.
+
 A real run, trimmed where it says `...` (the profile folder's name shown as `me`):
 
 ```text
