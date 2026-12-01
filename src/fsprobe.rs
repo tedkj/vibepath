@@ -41,19 +41,28 @@ pub fn drive_of(p: &[u16]) -> Drive {
     let rest = s.strip_prefix(r"\\?\").unwrap_or(&s);
     let rb = rest.as_bytes();
     if rb.len() >= 2 && rb[0].is_ascii_alphabetic() && rb[1] == b':' {
-        let root = w(&format!("{}:\\", rb[0] as char));
+        let letter = format!("{}:\\", rb[0] as char);
+        let root = w(&letter);
         // SAFETY: a NUL-terminated root.
         let t = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide::z(&root).as_ptr()) };
-        return match t {
-            1 => Drive::NoDrive,
-            2 => Drive::Removable,
-            4 => Drive::Mapped,
-            3 | 5 | 6 => Drive::Local,
-            _ => Drive::Unknown,
-        };
+        return drive_kind(t, || crate::portable::on_removable(std::path::Path::new(&letter)));
     }
     let _ = b;
     Drive::Unknown
+}
+
+/// A drive letter's kind by `GetDriveTypeW`. A FAT32 or exFAT USB stick or card reports
+/// DRIVE_FIXED: its disk's bus says it is removable (`portable::on_removable`, the companion's
+/// check), asked only for a fixed drive.
+fn drive_kind(t: u32, removable_bus: impl FnOnce() -> bool) -> Drive {
+    match t {
+        1 => Drive::NoDrive,
+        2 => Drive::Removable,
+        4 => Drive::Mapped,
+        3 if removable_bus() => Drive::Removable,
+        3 | 5 | 6 => Drive::Local,
+        _ => Drive::Unknown,
+    }
 }
 
 /// The form a path is asked for in. Up to 259 units, the path as it is. A longer one fails as
