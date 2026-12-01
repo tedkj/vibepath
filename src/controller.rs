@@ -2903,10 +2903,13 @@ impl App {
                 };
                 v.detail.pairs.push(pair("Drive", drive, false));
                 if e.hive == Hive::Machine {
-                    v.detail.pairs.push(pair("You can write it", match f.writable {
-                        Some(true) => "yes, without admin rights",
-                        Some(false) => "no",
-                        None => "not known",
+                    // A folder on the way that can be renamed or re-pointed is a third, true answer
+                    // beside the danger line (WINDOW-R1).
+                    v.detail.pairs.push(pair("You can write it", match (f.writable, &f.relinkable) {
+                        (Some(true), _) => "yes, without admin rights",
+                        (_, Some(Ok(true))) if f.state == FactState::Folder => "yes, without admin rights, by changing a folder on the way",
+                        (Some(false), _) => "no",
+                        (None, _) => "not known",
                     }, false));
                 }
             }

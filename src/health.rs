@@ -285,7 +285,8 @@ pub fn judge(input: Input) -> Report {
         if let Some(fa) = facts {
             match &fa.state {
                 State::Dead => {
-                    if machine && fa.creatable == Some(true) {
+                    // A folder on the way that can be swapped lets this folder be made too.
+                    if machine && (fa.creatable == Some(true) || fa.relinkable == Some(Ok(true))) {
                         out.push(f(DANGER, "Not there, and you, or anything running as you, can create this folder: the same risk as a folder you can write to."));
                     } else {
                         out.push(f(WARN, "Dead: the folder is not there."));
@@ -296,18 +297,21 @@ pub fn judge(input: Input) -> Report {
                 State::Unknown(why) => out.push(f(UNKNOWN, format!("Unknown: {why}."))),
                 State::Folder | State::NotLooked => {}
             }
-            if machine && fa.writable == Some(true) {
-                let mut s = String::from("You can write here without admin rights. Services and admin programs search Machine PATH too, for programs started by name and for DLLs they cannot find in Windows' folders: anything running as you can drop a file here that later runs as administrator or SYSTEM");
+            // The folder itself, or a folder on the way that can be renamed or re-pointed and
+            // another put in its place (the companion's machine check, WINDOW-R1): the same words.
+            let swap = fa.state == State::Folder && fa.writable != Some(true) && fa.relinkable == Some(Ok(true));
+            if machine && (fa.writable == Some(true) || swap) {
+                let how = if swap { ", by renaming or re-pointing a folder on the way to it and putting another in its place" } else { "" };
+                let mut s = format!("You can write here without admin rights{how}. Services and admin programs search Machine PATH too, for programs started by name and for DLLs they cannot find in Windows' folders: anything running as you can drop a file here that later runs as administrator or SYSTEM");
                 if sys32_at.is_none_or(|s32| i < s32) {
                     s.push_str(", and it beats Windows' own commands");
                 }
                 s.push('.');
                 out.push(f(DANGER, s));
-            } else if machine && fa.relinkable == Some(true) {
-                // A junction (or another link) on the way that this user can point elsewhere: the
-                // folder is admin-only today, but anything running as you can swap it for one it
-                // writes (the companion's machine check, PATHP-N-5: who can write the link itself).
-                out.push(f(DANGER, "You can write here without admin rights later: a link on the way to this folder can be pointed elsewhere by you, or anything running as you, and the folder it then leads to is searched by services and admin programs too, so a file put there runs as administrator or SYSTEM."));
+            } else if machine
+                && let Some(Err(why)) = &fa.relinkable
+            {
+                out.push(f(UNKNOWN, format!("Unknown: whether a folder on the way here can be changed without admin rights ({why}).")));
             }
             match fa.drive {
                 Drive::Network => out.push(f(WARN, "On a network share: every lookup that misses waits on the network.")),

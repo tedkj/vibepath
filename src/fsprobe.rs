@@ -234,36 +234,58 @@ pub struct Facts {
     pub writable: Option<bool>,
     /// Machine PATH, a dead entry: the nearest existing parent lets this user make folders.
     pub creatable: Option<bool>,
-    /// Machine PATH, a folder: a link on the way to it (a junction, a mount point, a symbolic
-    /// link: each step looked at as itself) that this user, without admin rights, can point
-    /// elsewhere or remove (`acl::user_can_relink`). Some(false): looked at, none such.
-    pub relinkable: Option<bool>,
+    /// Machine PATH (a folder, or a dead entry's nearest folder that is there): whether this user,
+    /// without admin rights, can swap a folder on the way to it for another (`swappable`: a step
+    /// renamed or re-pointed, the way as named and as it really is). Ok(false): looked at, none
+    /// such; Err: could not be told (Windows' words), said as Unknown; None: not asked.
+    pub relinkable: Option<Result<bool, String>>,
 }
 
-/// Whether a link on the way to the folder `p` (`C:\...` or `\\?\C:\...`, each step looked at by
-/// its own attributes, which never follow it) can be pointed elsewhere by this user without admin
-/// rights. None when a step could not be looked at or judged (no claim either way).
-fn relinkable(p: &[u16]) -> Option<bool> {
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    let verbatim = wide::starts_with_ic(p, &w(r"\\?\"));
-    let root = if verbatim { 7 } else { 3 };
-    let drive = p.get(root - 3..root)?;
-    if drive[1] != wide::COLON || drive[2] != wide::BACKSLASH {
-        return None;
+/// The way to `p` as drive-path steps below its root (`C:\a`, `C:\a\b`, ...), each with the
+/// folder above it; `p` written `C:\...`, `\\?\C:\...` or `\\.\C:\...`. Err for any other form
+/// (a volume path, a share): its way is not looked at.
+fn steps(p: &[u16]) -> Result<Vec<(W, W)>, String> {
+    let lead = if wide::starts_with_ic(p, &w(r"\\?\")) || wide::starts_with_ic(p, &w(r"\\.\")) { 4 } else { 0 };
+    let ok = p.len() >= lead + 3 && p[lead] < 128 && (p[lead] as u8).is_ascii_alphabetic() && p[lead + 1] == wide::COLON && p[lead + 2] == wide::BACKSLASH;
+    if !ok {
+        return Err("it is not a path on a drive of this PC, so the folders on its way were not looked at".into());
     }
-    let mut step = p[..root].to_vec();
-    for part in p[root..].split(|&u| u == wide::BACKSLASH).filter(|s| !s.is_empty()) {
+    let mut out = Vec::new();
+    let mut step = p[lead..lead + 3].to_vec();
+    for part in p[lead + 3..].split(|&u| u == wide::BACKSLASH).filter(|s| !s.is_empty()) {
         let parent = step.clone();
         if step.last() != Some(&wide::BACKSLASH) {
             step.push(wide::BACKSLASH);
         }
         step.extend_from_slice(part);
-        let a = attributes(&step).ok()??;
-        if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 && crate::acl::user_can_relink(&step, &parent).ok()? {
-            return Some(true);
+        out.push((step.clone(), parent));
+    }
+    Ok(out)
+}
+
+/// Whether this user, without admin rights, can swap a folder on the way to the folder `p` for
+/// another, so the entry later names a folder it writes (the companion's machine check, WINDOW-R1:
+/// the same steps): every step below the drive's root, as named and as the folder really is
+/// (`acl::final_path`, past every link), judged by `acl::user_can_swap` (the folder above may
+/// delete it, or the step's own permissions let it be deleted, re-permissioned or taken over; a
+/// link also re-pointed), each step looked at by its own attributes, which never follow it.
+fn swappable(p: &[u16]) -> Result<bool, String> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let mut all = steps(p)?;
+    if let Some(real) = crate::acl::final_path(p).and_then(|r| steps(&r).ok()) {
+        for s in real {
+            if !all.iter().any(|(a, _)| wide::eq_ic(a, &s.0)) {
+                all.push(s);
+            }
         }
     }
-    Some(false)
+    for (step, parent) in &all {
+        let a = attributes(step)?.ok_or_else(|| "a folder on its way is gone".to_string())?;
+        if crate::acl::user_can_swap(step, parent, a & FILE_ATTRIBUTE_REPARSE_POINT != 0)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn folder_id(p: &[u16]) -> Option<(u64, [u8; 16])> {
@@ -303,7 +325,7 @@ fn facts_now(expanded: &[u16], machine: bool) -> Facts {
         f.id = folder_id(&p);
         if machine {
             f.writable = crate::acl::user_can_add(&p).ok();
-            f.relinkable = relinkable(&p);
+            f.relinkable = Some(swappable(&p));
         }
     }
     if f.state == State::Dead && machine {
@@ -313,6 +335,8 @@ fn facts_now(expanded: &[u16], machine: bool) -> Facts {
             match attributes(&cur) {
                 Ok(Some(_)) => {
                     f.creatable = crate::acl::user_can_make_folder(&cur).ok();
+                    // A folder on the way to it that can be swapped: the entry can be made too.
+                    f.relinkable = Some(swappable(&cur));
                     break;
                 }
                 Ok(None) => {

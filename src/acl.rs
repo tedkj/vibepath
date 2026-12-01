@@ -155,20 +155,34 @@ fn granted(dir: &[u16]) -> Result<u32, String> {
 
 /// The rights `token` (an identification token) has on `dir`.
 fn granted_with(dir: &[u16], token: HANDLE) -> Result<u32, String> {
-    let z = wide::z(dir);
-    // The label too: a folder labelled High with no-write-up is not writable at medium.
+    // The folder itself, the way FOLLOWED (WINDOW-R1 M1): an entry that is a link is judged by the
+    // folder it leads to, never by the link's own permissions.
+    let mut sd = security_of(dir, false)?;
+    access_with(&mut sd, token)
+}
+
+/// The security descriptor (owner, group, DACL and label: a folder labelled High with no-write-up
+/// is not writable at medium) of what `p` names, read by an open handle: the path followed, or the
+/// link ITSELF (`itself`: opened with no reparse point followed).
+fn security_of(p: &[u16], itself: bool) -> Result<Vec<u64>, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL};
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | if itself { FILE_FLAG_OPEN_REPARSE_POINT } else { 0 };
+    let h = std::fs::OpenOptions::new().access_mode(READ_CONTROL).share_mode(7).custom_flags(flags).open(wide::path(p)).map_err(|e| crate::fsprobe::reason(e.raw_os_error().unwrap_or(0) as u32))?;
     let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut need = 0u32;
-    // SAFETY: a size query, then a buffer of that size.
-    unsafe { GetFileSecurityW(z.as_ptr(), info, std::ptr::null_mut(), 0, &mut need) };
+    // SAFETY: a size query on an open handle, then a buffer of that size.
+    unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, std::ptr::null_mut(), 0, &mut need) };
     if need == 0 {
         return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
     }
     let mut sd = vec![0u64; (need as usize).div_ceil(8)];
-    if unsafe { GetFileSecurityW(z.as_ptr(), info, sd.as_mut_ptr().cast(), (sd.len() * 8) as u32, &mut need) } == 0 {
+    // SAFETY: the open handle and a buffer of the size asked for.
+    if unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, sd.as_mut_ptr().cast(), (sd.len() * 8) as u32, &mut need) } == 0 {
         return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
     }
-    access_with(&mut sd, token)
+    Ok(sd)
 }
 
 /// The rights `token` has by the security descriptor in `sd`.
@@ -196,41 +210,40 @@ pub fn user_can_make_folder(dir: &[u16]) -> Result<bool, String> {
     granted(dir).map(|m| m & FILE_ADD_SUBDIRECTORY != 0)
 }
 
-/// The rights on a link that let its holder point it elsewhere or take it away: write its data
-/// (the reparse point) or attributes, delete it, change its permissions or owner (the companion's
-/// `BAD_ON_JUNCTION` and `BAD_ABOVE` on the link itself).
-const RELINK: u32 = 0x2 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000;
+/// The rights on a step that let its holder swap it for another folder: delete (or rename) it,
+/// change its permissions or owner (the companion's `BAD_ABOVE` on the step itself).
+const SWAP: u32 = 0x1_0000 | 0x4_0000 | 0x8_0000;
 
-/// This user (without admin) can point the link at `link` elsewhere or remove it (`RELINK` on the
-/// link ITSELF: opened as itself, never followed, its security read by that handle), or delete
-/// it from the folder that holds it (`FILE_DELETE_CHILD` on `parent`) and make another in its
-/// place. The window's Machine PATH danger for a link on the way to a folder (the companion's
-/// machine check judges the same: who can write the link itself).
-pub fn user_can_relink(link: &[u16], parent: &[u16]) -> Result<bool, String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL};
+/// ... and on a link, beside those: write its data (the reparse point) or attributes, so point it
+/// elsewhere (the companion's `BAD_ON_JUNCTION`).
+const RELINK: u32 = SWAP | 0x2 | 0x100;
+
+/// This user (without admin) can swap the step `step` of the way to a folder for another one:
+/// delete it from the folder above, `parent` (FILE_DELETE_CHILD there, tested first, so a step
+/// whose own permissions cannot be read is still judged by it), or by its OWN permissions (opened
+/// as itself, never followed, read by that handle): `SWAP`, and for a link (`link`) `RELINK`. The
+/// window's Machine PATH rule for every step below a drive's root (the companion's machine check
+/// judges the same steps: who can change the way to the folder). Err: Windows' words when it
+/// could not be told.
+pub fn user_can_swap(step: &[u16], parent: &[u16], link: bool) -> Result<bool, String> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
     let token = limited_token()?;
-    let h = std::fs::OpenOptions::new()
-        .access_mode(READ_CONTROL)
-        .share_mode(7)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(wide::path(link))
-        .map_err(|e| crate::fsprobe::reason(e.raw_os_error().unwrap_or(0) as u32))?;
-    let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
-    let mut need = 0u32;
-    // SAFETY: a size query on an open handle, then a buffer of that size.
-    unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, std::ptr::null_mut(), 0, &mut need) };
-    if need == 0 {
-        return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
-    }
-    let mut sd = vec![0u64; (need as usize).div_ceil(8)];
-    // SAFETY: the open handle and a buffer of the size asked for.
-    if unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, sd.as_mut_ptr().cast(), (sd.len() * 8) as u32, &mut need) } == 0 {
-        return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
-    }
-    if access_with(&mut sd, token.0)? & RELINK != 0 {
+    if granted_with(parent, token.0)? & FILE_DELETE_CHILD != 0 {
         return Ok(true);
     }
-    Ok(granted_with(parent, token.0)? & FILE_DELETE_CHILD != 0)
+    let mut sd = security_of(step, true)?;
+    Ok(access_with(&mut sd, token.0)? & if link { RELINK } else { SWAP } != 0)
+}
+
+/// The folder `p` really is (`GetFinalPathNameByHandleW` on it opened followed, a `\\?\X:\...`
+/// path), None when Windows gives no such path for it (a volume with no letter).
+pub fn final_path(p: &[u16]) -> Option<crate::wide::W> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetFinalPathNameByHandleW};
+    let h = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(wide::path(p)).ok()?;
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: an open handle and a buffer of the size given; 0: the DOS name, normalised.
+    let n = unsafe { GetFinalPathNameByHandleW(h.as_raw_handle() as HANDLE, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    (n > 0 && n < buf.len()).then(|| buf[..n].to_vec())
 }
