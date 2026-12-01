@@ -12,13 +12,27 @@
 //!   path rule (`com` counted as an extension), or a drive path whose folder names may hold
 //!   ordinary spaces when it is quoted (each space followed by a letter or a digit that is no
 //!   combining mark, or `(`; no ` -` or ` /`; no word with a dot before a space; never a space in
-//!   the file name); never a share or a rooted path;
+//!   the file name); a drive path may start with one of Windows' own variables instead of its
+//!   drive (`PATH_VARS`: `%SystemRoot%\...`, `%ProgramFiles(x86)%\...`, judged as `C:\...`, and
+//!   only ending in a listed extension, also as a value); never
+//!   a rooted path; a program on a share only as `\\•••\•••.exe` (a listed extension);
 //! - option names: `--name` (ASCII letters, digits, `_ . -`); `/name` (ASCII letters or `?`, at
 //!   most 32), except right after a `--name` or `-x` option or a token hidden as a possible
 //!   option, where it is a value (hidden); of a single-dash option only the dash and its first
 //!   letter (`-pS3cret` and `-Password` show as `-p•••`, `-P•••`; a long `-Name` is still read
 //!   whole to judge it), and nothing of it right after an option or a token hidden as a possible
 //!   option; a dash followed by a digit is a value;
+//! - a single-dash switch WORD, whole, in any case: a token that is `-` and exactly one word of
+//!   the closed list `WORDS` (`-silent`, `-quiet`, `-NoProfile`, `-WindowStyle`, `-Embedding`, ...:
+//!   ASCII letters, no secret name part, none led by `p`), nothing attached (`-silent:x`,
+//!   `-silentpassword`, `-quiet4829` stay `-s•••`, `-q•••`); also right after an option, where it
+//!   leaves the next token to be judged as after a hidden possible option but does not arm it (it
+//!   is no unknown option: its name is read); never where the next token is hidden whatever it is
+//!   (after a secret option, `Bearer`, a hidden dash-led token);
+//! - two closed lists of values: right after a shown `-WindowStyle` / `-ExecutionPolicy`, one of
+//!   PowerShell's own words for it (`VALUE_WORDS`: `Hidden`, `Bypass`, ...); right after the `-k`
+//!   that follows a shown `svchost.exe` program, one of the service-host groups Windows names
+//!   (`SVCHOST_GROUPS`: `netsvcs`, `DcomLaunch`, ...), the one place a value after `-k` shows;
 //! - a local path: letters and digits of any script and `\ / . _ - ~ $ ( )`, nothing else (no
 //!   whitespace, no format character (any Cf), no invisible filler, no combining mark of the
 //!   generic blocks; no combining mark at the start of a segment and never more than 4 in a row),
@@ -78,8 +92,24 @@
 //! What it does not promise (accepted leftovers), each shown by the rules above: a secret used as
 //! a file or folder name in a kept path; a number of up to 5 digits given to an option with a
 //! harmless or shortened name (`--pas 4829`); a secret given as an option's name; the program
-//! token; the names in a `name=value` value; a URL's scheme and host. The rest of the line is never
-//! shown.
+//! token; the names in a `name=value` value; a URL's scheme and host; a secret that is exactly a
+//! word of the public lists above, or such a word without its first letter given attached to an
+//! option letter of ANY program (`mask` knows no programs: `ldappasswd -silent` is the password
+//! `ilent`, `ssh-keygen -NoProfile` the passphrase `oProfile`), never after an option whose name
+//! holds a secret part. The rest of the line is never shown.
+//!
+//! Why the public lists cannot leak more (round 6): every text they show is a word of a fixed
+//! list in this file, so the output says no more than "one of these words" (the `-x` first letter
+//! the same token showed before is now its whole listed word); a listed word never stands where
+//! the next token is hidden whatever it is. The one change of state: after `[option] -word` (a
+//! listed word right after an option) the next token is judged by its own shape, where before a
+//! hidden `-word` armed it and everything after it was hidden: `-u -silent C:\x\Hunter2.txt`,
+//! `-u -silent https://Hunter2.example/x` (`https://Hunter2.example/•••`), `-u -silent --x 4829`
+//! and `-u -silent --port=4829` now show as written. Each is an accepted leftover above (a secret
+//! as a file name, a URL's host, an option's name, a small number after a harmless option name),
+//! as after a harmless option at the line's start (`-s••• C:\x\a.txt` showed the path already).
+//! The by-program gate of `-k netsvcs` only narrows where a group name may show; a renamed
+//! program fools it into showing nothing but a group name.
 //!
 //! SECRET-ONLY MODE: `mask_secrets(line, cut)`, for an app's `--private`, where the person asked to
 //! see command lines as written. The default above (`mask`) is unchanged. Every token is shown as
@@ -209,6 +239,46 @@ const EXTENSIONS: &[&str] = &[
 const SECRET_PARTS: &[&str] = &[
     "pass", "pwd", "pw", "secret", "token", "key", "auth", "cred", "sas", "sig", "bearer", "pin", "otp", "code", "cvv", "cvc", "ssn", "phrase", "seed", "mnemonic", "priv", "session", "cookie", "jwt", "salt",
     "hmac", "card", "acct", "account", "iban", "sessid",
+];
+
+/// Single-dash switches shown whole (`-silent`, `-NoProfile`), any case: a token that is `-` and
+/// exactly one of these words, nothing attached. A closed, public list, so what it shows is never
+/// more than "one of these words" (`words_are_public_and_harmless` pins the rules: ASCII letters,
+/// at least 3, no secret name part, none starts with `p`, so a password attached to `-p` never
+/// reads as a word).
+const WORDS: &[&str] = &[
+    "silent", "verysilent", "quiet", "minimized", "minimize", "hidden", "hide", "background", "tray", "systray", "autostart", "autorun", "startup", "boot", "service", "daemon", "embedding",
+    "automation", "nogui", "nosplash", "noui", "headless", "console", "noconsole", "debug", "verbose", "help", "version", "update", "upgrade", "install", "uninstall", "remove", "repair", "register",
+    "unregister", "regserver", "unregserver", "restart", "norestart", "noreboot", "force", "wait", "unattended", "accepteula", "elevated", "sta", "mta", "nologo", "noprofile", "noninteractive",
+    "noexit", "windowstyle", "executionpolicy", "file", "command", "jar", "server", "client",
+];
+
+/// PowerShell's options whose value is one word of a closed list, shown when it is one of them
+/// (`-WindowStyle Hidden`, `-ExecutionPolicy Bypass`), any case.
+const VALUE_WORDS: &[(&str, &[&str])] = &[
+    ("-windowstyle", &["hidden", "normal", "minimized", "maximized"]),
+    ("-executionpolicy", &["bypass", "unrestricted", "remotesigned", "allsigned", "restricted", "default", "undefined"]),
+];
+
+/// The service-host groups Windows itself names (the value names of
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Svchost`, Windows 11 build 26200): the value
+/// of `svchost.exe -k` shows when it is one of them, any case.
+const SVCHOST_GROUPS: &[&str] = &[
+    "aarsvcgroup", "appmodel", "appmodelredirectionguard", "appreadiness", "assignedaccessmanagersvc", "autotimesvc", "axinstsvgroup", "bcastdvruserservice", "bthappgroup", "camera",
+    "cameramonitor", "cloudidservicegroup", "clipboardsvcgroup", "dcomlaunch", "defragsvc", "devicesflow", "diagnostics", "dialogblockingservice", "gpsvcgroup", "graphicsperfsvcgroup", "icservice",
+    "imgsvc", "invsvcgroup", "isoenvbroker", "localservice", "localserviceandnoimpersonation", "localserviceandnoimpersonationredirectionguard", "localservicehttp",
+    "localservicenetworkrestricted", "localservicenonetwork", "localservicenonetworkfirewall", "localserviceredirectionguard", "localsystemnetworkrestricted",
+    "localsystemnetworkrestrictedredirectionguard", "mcmsvc", "mcpmanagementservicegroup", "netprofm", "netsvcs", "netsvcsredirectionguard", "networkservice", "networkserviceandnoimpersonation",
+    "networkservicenetworkrestricted", "osprivacy", "p9rdrservice", "peerdist", "penservice", "print", "printscanbrokerservice", "printworkflow", "rdxgroup", "rpcss", "sdrsvc", "smbsvcs", "smphost",
+    "swprv", "terminalservice", "termsvcs", "udksvcgroup", "unistacksvcgroup", "userprofileservice", "utcsvc", "wbiosvcgroup", "webthreatdefense", "wephostsvcgroup", "wersvcgroup", "whesvc",
+    "wsaifabricsvcgroup", "wsappx", "wusvcs", "wuqisvcgroup", "zthelper",
+];
+
+/// Windows' own variables that may stand for a path's start (`%SystemRoot%\system32\x.exe`, as a
+/// registry value of kind REG_EXPAND_SZ holds it), any case. Only the NAME shows, never a value.
+const PATH_VARS: &[&str] = &[
+    "systemroot", "windir", "systemdrive", "programfiles", "programfiles(x86)", "programw6432", "commonprogramfiles", "commonprogramfiles(x86)", "commonprogramw6432", "programdata",
+    "allusersprofile", "public", "userprofile", "localappdata", "appdata", "temp", "tmp", "driverdata",
 ];
 
 /// One token as a reading found it: its text, where it lies in the line (bytes), whether its raw
@@ -788,6 +858,9 @@ fn drive(v: &str) -> bool {
 /// A local path by its text: every character of the path alphabet (a drive's colon aside), as a
 /// drive path, a `.\` or `..\` path, or a relative path ending in a known extension.
 fn local_path(v: &str) -> bool {
+    if let Some(as_drive) = var_drive(v) {
+        return local_path(&as_drive);
+    }
     let d = drive(v);
     if v.is_empty() || !v.char_indices().all(|(i, c)| path_char(c) || (d && i == 1)) || !segments_start_clean(v) {
         return false;
@@ -796,6 +869,33 @@ fn local_path(v: &str) -> bool {
         return true;
     }
     !v.starts_with(['\\', '/']) && known_extension(v, false).is_some()
+}
+
+/// A path that starts with one of Windows' own variables and a separator and ends in a listed
+/// extension (`%SystemRoot%\x.exe`, `com` counted), as the drive path it stands for (`C:\x.exe`),
+/// to be judged by the drive-path rule; None for anything else (another variable, a variable
+/// alone, a folder, a second `%` judged later as no path character). The extension is one step
+/// stricter than a drive path: an unquoted `%SystemRoot%\Hunter2 pw\x.exe` is the program
+/// `%SystemRoot%\Hunter2` to Windows, and stays hidden.
+fn var_drive(v: &str) -> Option<String> {
+    let rest = v.strip_prefix('%')?;
+    let (name, after) = rest.split_once('%')?;
+    (PATH_VARS.iter().any(|p| p.eq_ignore_ascii_case(name)) && after.starts_with(['\\', '/']) && known_extension(after, true).is_some()).then(|| format!("C:{after}"))
+}
+
+/// A program on a share (`\\host\share\...\name.ext`, a listed extension, `com` counted; ordinary
+/// spaces only in a quoted one's folder names), shown as `\\•••\•••.ext`: that it runs from a
+/// share is what a reader needs, the host, share and names never show. None for anything else
+/// (`\\?\`, `\\.\`, no extension).
+fn share_hint(t: &Token) -> Option<String> {
+    let v = t.text.as_str();
+    let host = v.strip_prefix("\\\\")?;
+    let file = v.rsplit(['\\', '/']).next().unwrap_or("");
+    if !host.starts_with(|c: char| c.is_ascii_alphanumeric()) || host.split(['\\', '/']).count() < 3 || file.contains(' ') || !segments_start_clean(v) || !v.chars().all(|c| path_char(c) || (t.quoted && c == ' ')) {
+        return None;
+    }
+    let ext = known_extension(v, true)?;
+    Some(format!("\\\\{MASK}\\{MASK}.{ext}"))
 }
 
 /// A drive path hidden only because it holds whitespace or a format character, shown as its drive
@@ -813,6 +913,9 @@ fn drive_hint(v: &str) -> Option<String> {
 /// (`.\`, `..\`, or a known extension, `com` counted). Never a share (`\\server\...`) or a
 /// rooted path.
 fn program_ok(t: &Token) -> bool {
+    if let Some(as_drive) = var_drive(&t.text) {
+        return program_ok(&Token { text: as_drive, ..t.clone() });
+    }
     let v = t.text.as_str();
     let d = drive(v);
     if v.is_empty() || v.starts_with(['-', '/', '\\']) || !segments_start_clean(v) {
@@ -955,7 +1058,9 @@ enum Before {
     /// the next token as its value, so it vouches for nothing. The invariant (tested as a
     /// property): after such a token, nothing of the next token shows unless that token is safe
     /// by its OWN shape (a `--name`, a path by the path rule, a URL's scheme and host, pair
-    /// names): never a `/Letters` word as an option, never a `-X` first letter, never a number.
+    /// names, a listed switch word whole, `-u -silent -quiet`): never a `/Letters` word as an
+    /// option, never a `-X` first letter, never a number. A listed word shown here (round 6)
+    /// leaves this state too, without arming the token after it.
     MaybeOption,
 }
 
@@ -1023,6 +1128,22 @@ fn arms(v: &str) -> bool {
     name.is_empty() || secret_name(name) || !name_ok(name)
 }
 
+/// A single-dash name that is one of the listed switch words (`WORDS`), any case.
+fn word(name: &str) -> bool {
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(name))
+}
+
+/// Whether `v` is one of the listed values of the option `opt` (`VALUE_WORDS`), any case.
+fn value_word(opt: &str, v: &str) -> bool {
+    VALUE_WORDS.iter().any(|(o, vals)| o.eq_ignore_ascii_case(opt) && vals.iter().any(|w| w.eq_ignore_ascii_case(v)))
+}
+
+/// Whether a program token names Windows' service host (`svchost.exe` or `svchost`, any folder).
+fn svchost(program: &str) -> bool {
+    let file = program.rsplit(['\\', '/']).next().unwrap_or("");
+    file.eq_ignore_ascii_case("svchost.exe") || file.eq_ignore_ascii_case("svchost")
+}
+
 /// A token led by `-` or one of the other dashes (`DASHES`): when such a token is HIDDEN, it arms
 /// the next one, whatever its name (it may be an option taking the next as its value).
 fn dash_led(v: &str) -> bool {
@@ -1038,14 +1159,27 @@ fn classify(tokens: &[Token], cut: bool) -> Vec<Out> {
         let v = t.text.as_str();
         let prev = std::mem::replace(&mut before, Before::Nothing);
         let o = if i == 0 {
-            if program_ok(t) { Out::Keep } else { Out::Mask }
+            if program_ok(t) {
+                Out::Keep
+            } else if let Some(h) = share_hint(t) {
+                Out::Built(h)
+            } else {
+                Out::Mask
+            }
         } else if std::mem::take(&mut secret_next) {
             // Hidden whatever it looks like; still arming when it is itself such a word.
             secret_next = arms(v);
             if v.starts_with(DASHES) || v.starts_with('/') {
                 before = Before::MaybeOption;
             }
-            Out::Mask
+            // One exception, by a closed list: a group Windows' service host names, right after
+            // the `-k` of a shown `svchost.exe` (`-k netsvcs`). Whatever the program really is,
+            // nothing but one of those public names can show here.
+            if i == 2 && outs[0] == Out::Keep && svchost(&tokens[0].text) && tokens[1].text == "-k" && prev == (Before::Option { secret: true, dash: true }) && SVCHOST_GROUPS.iter().any(|g| g.eq_ignore_ascii_case(v)) {
+                Out::Keep
+            } else {
+                Out::Mask
+            }
         } else if let Some(rest) = v.strip_prefix("--").filter(|r| !r.is_empty()) {
             match rest.split_once('=') {
                 None if name_ok(rest) => {
@@ -1097,7 +1231,18 @@ fn classify(tokens: &[Token], cut: bool) -> Vec<Out> {
                 if name.len() == rest.len() && prev == Before::Nothing {
                     before = Before::Option { secret: secret_name(name), dash: true };
                 }
-                if prev != Before::Nothing {
+                let whole_word = name.len() == rest.len() && word(name);
+                if whole_word && prev != Before::Nothing {
+                    // A listed switch word right after an option: shown, as it may be that
+                    // option's value only if the value is that public word. It vouches for
+                    // nothing after it (a possible value), but it is no unknown option that may
+                    // take the next token as its value, so it does not arm: the next token shows
+                    // only by its own shape, as after any hidden possible option.
+                    before = Before::MaybeOption;
+                    Out::Keep
+                } else if whole_word {
+                    Out::Keep
+                } else if prev != Before::Nothing {
                     // Right after an option it may be that option's value: nothing of it shows.
                     before = Before::MaybeOption;
                     Out::Mask
@@ -1114,7 +1259,9 @@ fn classify(tokens: &[Token], cut: bool) -> Vec<Out> {
             if v.starts_with(OTHER_DASHES) || v.starts_with('/') {
                 before = Before::MaybeOption;
             }
-            value(v, prev)
+            // A listed value right after its shown option (`-WindowStyle Hidden`): one public
+            // word of a closed list, nothing else.
+            if outs[i - 1] == Out::Keep && value_word(&tokens[i - 1].text, v) { Out::Keep } else { value(v, prev) }
         };
         // The rule: ANY hidden token led by a dash of any kind arms the next one.
         if i > 0 && o == Out::Mask && dash_led(v) {

@@ -1133,7 +1133,7 @@ impl System for Reader {
         None
     }
     fn facts(&self, expanded: &[u16], machine: bool) -> Facts {
-        let none = |state: State, drive: Drive| Facts { state, drive, id: None, writable: None, creatable: None, relinkable: None };
+        let none = |state: State, drive: Drive| Facts { open_to_all: false, state, drive, id: None, writable: None, creatable: None, relinkable: None };
         match self.judge.check(expanded) {
             Ok(c) => self.pc.facts(&verbatim_units(&c), machine),
             Err("off_machine") if wide::starts_with_ic(expanded, &w(r"\\")) || wide::starts_with_ic(expanded, &w("//")) => none(State::NotLooked, Drive::Network),
@@ -3337,11 +3337,13 @@ const BAD_ON_JUNCTION: u32 = 0x2 | 0x100 | 0x4000_0000;
 /// another SID (`Users:(OI)(IO)(M)` grants nothing on the folder but every file in it).
 pub fn writers(owner: Option<&str>, dacl: Option<&[Ace]>, me: &str, bad: u32, bad_inherited: u32) -> Option<&'static str> {
     let trusted = |s: &str| (!me.is_empty() && s.eq_ignore_ascii_case(me)) || ["S-1-5-18", "S-1-5-32-544", TRUSTED_INSTALLER].iter().any(|t| s.eq_ignore_ascii_case(t));
+    // No DACL at all (a FAT or exFAT drive keeps no permissions: its owner reads as Everyone):
+    // everyone may do everything, said as such before who owns it.
+    let Some(aces) = dacl else { return Some("writable_by_others") };
     match owner {
         Some(o) if trusted(o) => {}
         _ => return Some("owned_by_other"),
     }
-    let Some(aces) = dacl else { return Some("writable_by_others") };
     let grants = |a: &&Ace| (!a.inherit_only && a.mask & bad != 0) || (a.object_inherit && a.mask & bad_inherited != 0);
     for a in aces.iter().filter(grants) {
         match a.sid.as_deref() {

@@ -286,7 +286,9 @@ pub fn judge(input: Input) -> Report {
             match &fa.state {
                 State::Dead => {
                     // A folder on the way that can be swapped lets this folder be made too.
-                    if machine && (fa.creatable == Some(true) || fa.relinkable == Some(Ok(true))) {
+                    if machine && fa.open_to_all {
+                        out.push(f(DANGER, "Not there, and anyone can create this folder: its drive keeps no permissions (FAT or exFAT, a stick or a card), so every account and program on this PC can. The same risk as a folder anyone can write to."));
+                    } else if machine && (fa.creatable == Some(true) || fa.relinkable == Some(Ok(true))) {
                         out.push(f(DANGER, "Not there, and you, or anything running as you, can create this folder: the same risk as a folder you can write to."));
                     } else {
                         out.push(f(WARN, "Dead: the folder is not there."));
@@ -300,7 +302,15 @@ pub fn judge(input: Input) -> Report {
             // The folder itself, or a folder on the way that can be renamed or re-pointed and
             // another put in its place (the companion's machine check, WINDOW-R1): the same words.
             let swap = fa.state == State::Folder && fa.writable != Some(true) && fa.relinkable == Some(Ok(true));
-            if machine && (fa.writable == Some(true) || swap) {
+            let open = fa.state == State::Folder && fa.open_to_all;
+            if machine && open {
+                let mut s = "You can write here without admin rights, and so can every account and program on this PC: its drive keeps no permissions (FAT or exFAT, a stick or a card). Services and admin programs search Machine PATH too, for programs started by name and for DLLs they cannot find in Windows' folders: a file anyone drops here can later run as administrator or SYSTEM".to_string();
+                if sys32_at.is_none_or(|s32| i < s32) {
+                    s.push_str(", and it beats Windows' own commands");
+                }
+                s.push('.');
+                out.push(f(DANGER, s));
+            } else if machine && (fa.writable == Some(true) || swap) {
                 let how = if swap { ", by changing this folder or one on the way to it" } else { "" };
                 let mut s = format!("You can write here without admin rights{how}. Services and admin programs search Machine PATH too, for programs started by name and for DLLs they cannot find in Windows' folders: anything running as you can drop a file here that later runs as administrator or SYSTEM");
                 if sys32_at.is_none_or(|s32| i < s32) {

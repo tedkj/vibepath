@@ -387,7 +387,7 @@ impl crate::system::System for FakeSystem {
                 .get(&wide::lossy(&env::norm(expanded)).to_lowercase())
                 .cloned()
                 .map(|f| if machine { f } else { Facts { writable: None, creatable: None, relinkable: None, ..f } })
-                .unwrap_or(Facts { state: State::Folder, drive: Drive::Local, id: None, writable: if machine { Some(false) } else { None }, creatable: None, relinkable: None })
+                .unwrap_or(Facts { open_to_all: false, state: State::Folder, drive: Drive::Local, id: None, writable: if machine { Some(false) } else { None }, creatable: None, relinkable: None })
         })
     }
     fn processes(&self) -> ProcList {

@@ -239,6 +239,24 @@ pub struct Facts {
     /// renamed or re-pointed, the way as named and as it really is). Ok(false): looked at, none
     /// such; Err: could not be told (Windows' words), said as Unknown; None: not asked.
     pub relinkable: Option<Result<bool, String>>,
+    /// Machine PATH (a folder, or a dead entry's nearest folder that is there): its drive keeps no
+    /// permissions at all (FAT or exFAT: a stick, a card), so every account and every program on
+    /// this PC can change it, not only this user (`keeps_no_permissions`).
+    pub open_to_all: bool,
+}
+
+/// Whether the volume `p` is on keeps no permissions (the file system lacks
+/// FILE_PERSISTENT_ACLS: FAT, exFAT): asked of the folder opened by a handle (no data access).
+/// False when it cannot be told (the permissions are then judged as read).
+fn keeps_no_permissions(p: &[u16]) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW};
+    let Ok(h) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(wide::path(p)) else { return false };
+    let mut flags = 0u32;
+    // SAFETY: an open handle; only the flags are asked for (every buffer null, size 0).
+    let ok = unsafe { GetVolumeInformationByHandleW(h.as_raw_handle() as _, std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut flags, std::ptr::null_mut(), 0) } != 0;
+    ok && flags & 0x8 /* FILE_PERSISTENT_ACLS */ == 0
 }
 
 /// The way to `p` as drive-path steps below its root (`C:\a`, `C:\a\b`, ...), each with the
@@ -303,7 +321,7 @@ fn is_absolute(p: &[u16]) -> bool {
 fn facts_now(expanded: &[u16], machine: bool) -> Facts {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
     let drive = drive_of(expanded);
-    let mut f = Facts { state: State::NotLooked, drive, id: None, writable: None, creatable: None, relinkable: None };
+    let mut f = Facts { open_to_all: false, state: State::NotLooked, drive, id: None, writable: None, creatable: None, relinkable: None };
     if !is_absolute(expanded) {
         return f;
     }
@@ -326,6 +344,7 @@ fn facts_now(expanded: &[u16], machine: bool) -> Facts {
         if machine {
             f.writable = crate::acl::user_can_add(&p).ok();
             f.relinkable = Some(swappable(&p));
+            f.open_to_all = keeps_no_permissions(&p);
         }
     }
     if f.state == State::Dead && machine {
@@ -337,6 +356,7 @@ fn facts_now(expanded: &[u16], machine: bool) -> Facts {
                     f.creatable = crate::acl::user_can_make_folder(&cur).ok();
                     // A folder on the way to it that can be swapped: the entry can be made too.
                     f.relinkable = Some(swappable(&cur));
+                    f.open_to_all = keeps_no_permissions(&cur);
                     break;
                 }
                 Ok(None) => {
@@ -377,5 +397,6 @@ pub fn facts(expanded: &[u16], machine: bool) -> Facts {
         writable: None,
         creatable: None,
         relinkable: None,
+        open_to_all: false,
     })
 }
