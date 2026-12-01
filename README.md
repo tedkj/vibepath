@@ -138,7 +138,7 @@ A real run, trimmed where it says `...` (the profile folder's name shown as `me`
 > VibePath-cli.exe which python --shell cmd
 {
   "app": "vibepath",
-  "version": "0.1.0-preview",
+  "version": "0.2.0-preview",
   "contract": 2,
   "elevated": false,
   "command": "which",
@@ -210,7 +210,7 @@ Kenneth Johansen" (the certificate's name; right-click, Properties › Digital S
 the installer's SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\VibePath_0.1.0-preview_x64-setup.exe
+Get-FileHash .\VibePath_0.2.0-preview_x64-setup.exe
 ```
 
 Uninstalling (Settings › Apps) removes the app and leaves your settings and the PATH journal where
