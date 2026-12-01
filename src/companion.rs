@@ -1133,7 +1133,7 @@ impl System for Reader {
         None
     }
     fn facts(&self, expanded: &[u16], machine: bool) -> Facts {
-        let none = |state: State, drive: Drive| Facts { state, drive, id: None, writable: None, creatable: None };
+        let none = |state: State, drive: Drive| Facts { state, drive, id: None, writable: None, creatable: None, relinkable: None };
         match self.judge.check(expanded) {
             Ok(c) => self.pc.facts(&verbatim_units(&c), machine),
             Err("off_machine") if wide::starts_with_ic(expanded, &w(r"\\")) || wide::starts_with_ic(expanded, &w("//")) => none(State::NotLooked, Drive::Network),

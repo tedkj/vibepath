@@ -234,6 +234,36 @@ pub struct Facts {
     pub writable: Option<bool>,
     /// Machine PATH, a dead entry: the nearest existing parent lets this user make folders.
     pub creatable: Option<bool>,
+    /// Machine PATH, a folder: a link on the way to it (a junction, a mount point, a symbolic
+    /// link: each step looked at as itself) that this user, without admin rights, can point
+    /// elsewhere or remove (`acl::user_can_relink`). Some(false): looked at, none such.
+    pub relinkable: Option<bool>,
+}
+
+/// Whether a link on the way to the folder `p` (`C:\...` or `\\?\C:\...`, each step looked at by
+/// its own attributes, which never follow it) can be pointed elsewhere by this user without admin
+/// rights. None when a step could not be looked at or judged (no claim either way).
+fn relinkable(p: &[u16]) -> Option<bool> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let verbatim = wide::starts_with_ic(p, &w(r"\\?\"));
+    let root = if verbatim { 7 } else { 3 };
+    let drive = p.get(root - 3..root)?;
+    if drive[1] != wide::COLON || drive[2] != wide::BACKSLASH {
+        return None;
+    }
+    let mut step = p[..root].to_vec();
+    for part in p[root..].split(|&u| u == wide::BACKSLASH).filter(|s| !s.is_empty()) {
+        let parent = step.clone();
+        if step.last() != Some(&wide::BACKSLASH) {
+            step.push(wide::BACKSLASH);
+        }
+        step.extend_from_slice(part);
+        let a = attributes(&step).ok()??;
+        if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 && crate::acl::user_can_relink(&step, &parent).ok()? {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn folder_id(p: &[u16]) -> Option<(u64, [u8; 16])> {
@@ -251,7 +281,7 @@ fn is_absolute(p: &[u16]) -> bool {
 fn facts_now(expanded: &[u16], machine: bool) -> Facts {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
     let drive = drive_of(expanded);
-    let mut f = Facts { state: State::NotLooked, drive, id: None, writable: None, creatable: None };
+    let mut f = Facts { state: State::NotLooked, drive, id: None, writable: None, creatable: None, relinkable: None };
     if !is_absolute(expanded) {
         return f;
     }
@@ -273,6 +303,7 @@ fn facts_now(expanded: &[u16], machine: bool) -> Facts {
         f.id = folder_id(&p);
         if machine {
             f.writable = crate::acl::user_can_add(&p).ok();
+            f.relinkable = relinkable(&p);
         }
     }
     if f.state == State::Dead && machine {
@@ -321,5 +352,6 @@ pub fn facts(expanded: &[u16], machine: bool) -> Facts {
         id: None,
         writable: None,
         creatable: None,
+        relinkable: None,
     })
 }

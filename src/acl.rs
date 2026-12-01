@@ -168,6 +168,11 @@ fn granted_with(dir: &[u16], token: HANDLE) -> Result<u32, String> {
     if unsafe { GetFileSecurityW(z.as_ptr(), info, sd.as_mut_ptr().cast(), (sd.len() * 8) as u32, &mut need) } == 0 {
         return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
     }
+    access_with(&mut sd, token)
+}
+
+/// The rights `token` has by the security descriptor in `sd`.
+fn access_with(sd: &mut [u64], token: HANDLE) -> Result<u32, String> {
     let mapping = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: FILE_ALL_ACCESS };
     let mut privs = vec![0u64; 64];
     let mut plen = (privs.len() * 8) as u32;
@@ -189,4 +194,43 @@ pub fn user_can_add(dir: &[u16]) -> Result<bool, String> {
 /// This user (without admin) can make a folder in `dir`.
 pub fn user_can_make_folder(dir: &[u16]) -> Result<bool, String> {
     granted(dir).map(|m| m & FILE_ADD_SUBDIRECTORY != 0)
+}
+
+/// The rights on a link that let its holder point it elsewhere or take it away: write its data
+/// (the reparse point) or attributes, delete it, change its permissions or owner (the companion's
+/// `BAD_ON_JUNCTION` and `BAD_ABOVE` on the link itself).
+const RELINK: u32 = 0x2 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000;
+
+/// This user (without admin) can point the link at `link` elsewhere or remove it (`RELINK` on the
+/// link ITSELF: opened as itself, never followed, its security read by that handle), or delete
+/// it from the folder that holds it (`FILE_DELETE_CHILD` on `parent`) and make another in its
+/// place. The window's Machine PATH danger for a link on the way to a folder (the companion's
+/// machine check judges the same: who can write the link itself).
+pub fn user_can_relink(link: &[u16], parent: &[u16]) -> Result<bool, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL};
+    let token = limited_token()?;
+    let h = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(wide::path(link))
+        .map_err(|e| crate::fsprobe::reason(e.raw_os_error().unwrap_or(0) as u32))?;
+    let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+    let mut need = 0u32;
+    // SAFETY: a size query on an open handle, then a buffer of that size.
+    unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, std::ptr::null_mut(), 0, &mut need) };
+    if need == 0 {
+        return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
+    }
+    let mut sd = vec![0u64; (need as usize).div_ceil(8)];
+    // SAFETY: the open handle and a buffer of the size asked for.
+    if unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, sd.as_mut_ptr().cast(), (sd.len() * 8) as u32, &mut need) } == 0 {
+        return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
+    }
+    if access_with(&mut sd, token.0)? & RELINK != 0 {
+        return Ok(true);
+    }
+    Ok(granted_with(parent, token.0)? & FILE_DELETE_CHILD != 0)
 }

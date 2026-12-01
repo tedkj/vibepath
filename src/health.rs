@@ -303,6 +303,11 @@ pub fn judge(input: Input) -> Report {
                 }
                 s.push('.');
                 out.push(f(DANGER, s));
+            } else if machine && fa.relinkable == Some(true) {
+                // A junction (or another link) on the way that this user can point elsewhere: the
+                // folder is admin-only today, but anything running as you can swap it for one it
+                // writes (the companion's machine check, PATHP-N-5: who can write the link itself).
+                out.push(f(DANGER, "You can write here without admin rights later: a link on the way to this folder can be pointed elsewhere by you, or anything running as you, and the folder it then leads to is searched by services and admin programs too, so a file put there runs as administrator or SYSTEM."));
             }
             match fa.drive {
                 Drive::Network => out.push(f(WARN, "On a network share: every lookup that misses waits on the network.")),
