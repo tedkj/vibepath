@@ -157,30 +157,30 @@ fn granted(dir: &[u16]) -> Result<u32, String> {
 fn granted_with(dir: &[u16], token: HANDLE) -> Result<u32, String> {
     // The folder itself, the way FOLLOWED (WINDOW-R1 M1): an entry that is a link is judged by the
     // folder it leads to, never by the link's own permissions.
-    let mut sd = security_of(dir, false)?;
+    let mut sd = security_of(dir, false).map_err(crate::fsprobe::reason)?;
     access_with(&mut sd, token)
 }
 
 /// The security descriptor (owner, group, DACL and label: a folder labelled High with no-write-up
 /// is not writable at medium) of what `p` names, read by an open handle: the path followed, or the
 /// link ITSELF (`itself`: opened with no reparse point followed).
-fn security_of(p: &[u16], itself: bool) -> Result<Vec<u64>, String> {
+fn security_of(p: &[u16], itself: bool) -> Result<Vec<u64>, u32> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL};
     let flags = FILE_FLAG_BACKUP_SEMANTICS | if itself { FILE_FLAG_OPEN_REPARSE_POINT } else { 0 };
-    let h = std::fs::OpenOptions::new().access_mode(READ_CONTROL).share_mode(7).custom_flags(flags).open(wide::path(p)).map_err(|e| crate::fsprobe::reason(e.raw_os_error().unwrap_or(0) as u32))?;
+    let h = std::fs::OpenOptions::new().access_mode(READ_CONTROL).share_mode(7).custom_flags(flags).open(wide::path(p)).map_err(|e| e.raw_os_error().unwrap_or(0) as u32)?;
     let info = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut need = 0u32;
     // SAFETY: a size query on an open handle, then a buffer of that size.
     unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, std::ptr::null_mut(), 0, &mut need) };
     if need == 0 {
-        return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
+        return Err(unsafe { windows_sys::Win32::Foundation::GetLastError() });
     }
     let mut sd = vec![0u64; (need as usize).div_ceil(8)];
     // SAFETY: the open handle and a buffer of the size asked for.
     if unsafe { GetKernelObjectSecurity(h.as_raw_handle() as HANDLE, info, sd.as_mut_ptr().cast(), (sd.len() * 8) as u32, &mut need) } == 0 {
-        return Err(crate::fsprobe::reason(unsafe { windows_sys::Win32::Foundation::GetLastError() }));
+        return Err(unsafe { windows_sys::Win32::Foundation::GetLastError() });
     }
     Ok(sd)
 }
@@ -228,11 +228,40 @@ const RELINK: u32 = SWAP | 0x2 | 0x100;
 pub fn user_can_swap(step: &[u16], parent: &[u16], link: bool) -> Result<bool, String> {
     use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
     let token = limited_token()?;
-    if granted_with(parent, token.0)? & FILE_DELETE_CHILD != 0 {
+    let parent = match security_of(parent, false) {
+        Ok(mut sd) => Ok(access_with(&mut sd, token.0)?),
+        Err(code) => Err(code),
+    };
+    if matches!(parent, Ok(p) if p & FILE_DELETE_CHILD != 0) {
         return Ok(true);
     }
-    let mut sd = security_of(step, true)?;
-    Ok(access_with(&mut sd, token.0)? & if link { RELINK } else { SWAP } != 0)
+    let step = match security_of(step, true) {
+        Ok(mut sd) => Ok(access_with(&mut sd, token.0)?),
+        Err(code) => Err(code),
+    };
+    swap_rule(parent, step, link)
+}
+
+/// The swap rule on what could be read (`user_can_swap`; the tests' seam): the folder above grants
+/// this account FILE_DELETE_CHILD (`parent`), or the step's own rights (`step`) hold `SWAP` (`RELINK`
+/// for a link). A folder this account may not even open to read its permissions (access denied)
+/// grants it nothing it can use: a step like that under a folder that grants it no delete-child
+/// (or that it may not read either) is one it can do nothing with (Windows' own
+/// `Program Files\WindowsApps`, `Windows\Temp`): not swappable, silent as before. Any other error
+/// is Windows' words (the window's Unknown line).
+pub fn swap_rule(parent: Result<u32, u32>, step: Result<u32, u32>, link: bool) -> Result<bool, String> {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
+    match parent {
+        Ok(p) if p & FILE_DELETE_CHILD != 0 => return Ok(true),
+        Ok(_) | Err(ERROR_ACCESS_DENIED) => {}
+        Err(code) => return Err(crate::fsprobe::reason(code)),
+    }
+    match step {
+        Ok(rights) => Ok(rights & if link { RELINK } else { SWAP } != 0),
+        Err(ERROR_ACCESS_DENIED) => Ok(false),
+        Err(code) => Err(crate::fsprobe::reason(code)),
+    }
 }
 
 /// The folder `p` really is (`GetFinalPathNameByHandleW` on it opened followed, a `\\?\X:\...`

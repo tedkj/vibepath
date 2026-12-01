@@ -2907,7 +2907,7 @@ impl App {
                     // beside the danger line (WINDOW-R1).
                     v.detail.pairs.push(pair("You can write it", match (f.writable, &f.relinkable) {
                         (Some(true), _) => "yes, without admin rights",
-                        (_, Some(Ok(true))) if f.state == FactState::Folder => "yes, without admin rights, by changing a folder on the way",
+                        (_, Some(Ok(true))) if f.state == FactState::Folder => "yes, without admin rights, by changing this folder or one on the way",
                         (Some(false), _) => "no",
                         (None, _) => "not known",
                     }, false));

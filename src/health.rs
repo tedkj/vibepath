@@ -301,7 +301,7 @@ pub fn judge(input: Input) -> Report {
             // another put in its place (the companion's machine check, WINDOW-R1): the same words.
             let swap = fa.state == State::Folder && fa.writable != Some(true) && fa.relinkable == Some(Ok(true));
             if machine && (fa.writable == Some(true) || swap) {
-                let how = if swap { ", by renaming or re-pointing a folder on the way to it and putting another in its place" } else { "" };
+                let how = if swap { ", by changing this folder or one on the way to it" } else { "" };
                 let mut s = format!("You can write here without admin rights{how}. Services and admin programs search Machine PATH too, for programs started by name and for DLLs they cannot find in Windows' folders: anything running as you can drop a file here that later runs as administrator or SYSTEM");
                 if sys32_at.is_none_or(|s32| i < s32) {
                     s.push_str(", and it beats Windows' own commands");
