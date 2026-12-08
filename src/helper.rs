@@ -635,6 +635,13 @@ mod sys {
     /// The entries already there stay as they are. Ok, or the Win32 code (the caller carries on:
     /// the helper then ends with its own code and the app says what to do).
     pub fn admit_admins() -> Result<(), u32> {
+        // SAFETY: the pseudo handle of this process, all access, nothing to close.
+        admit_admins_on(unsafe { GetCurrentProcess() })
+    }
+
+    /// `admit_admins` on the process `p` (a handle with READ_CONTROL and WRITE_DAC, which this
+    /// process's own pseudo handle has; the tests use a child's).
+    pub(super) fn admit_admins_on(p: HANDLE) -> Result<(), u32> {
         use windows_sys::Win32::Security::Authorization::{EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W};
         let mut admins = vec![0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
         let mut admins_len = SECURITY_MAX_SID_SIZE;
@@ -642,14 +649,13 @@ mod sys {
         if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), admins.as_mut_ptr().cast(), &mut admins_len) } == 0 {
             return Err(unsafe { GetLastError() });
         }
-        // SAFETY: the pseudo handle of this process (all access, READ_CONTROL and WRITE_DAC with
-        // it); `dacl` points into `sd`, which the system allocated and is freed once below, after
-        // the last use of `dacl`; the new list is the system's too, freed once after it is set.
+        // SAFETY: `p` per the caller (READ_CONTROL and WRITE_DAC); `dacl` points into `sd`,
+        // which the system allocated and is freed once below, after the last use of `dacl`; the
+        // new list is the system's too, freed once after it is set.
         unsafe {
-            let me = GetCurrentProcess();
             let mut dacl: *mut ACL = std::ptr::null_mut();
             let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-            let e = GetSecurityInfo(me, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
+            let e = GetSecurityInfo(p, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
             if e != ERROR_SUCCESS {
                 return Err(e);
             }
@@ -670,7 +676,7 @@ mod sys {
             if e != ERROR_SUCCESS {
                 return Err(e);
             }
-            let e = SetSecurityInfo(me, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), new, std::ptr::null());
+            let e = SetSecurityInfo(p, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), new, std::ptr::null());
             LocalFree(new as HLOCAL);
             if e == ERROR_SUCCESS { Ok(()) } else { Err(e) }
         }
