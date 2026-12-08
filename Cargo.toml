@@ -1,6 +1,6 @@
 [package]
 name = "vibepath"
-version = "0.2.2-preview"
+version = "0.2.3"
 description = "VibePath: Why a command runs the program it does, and a safe way to clean up PATH, with a journal and undo."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
