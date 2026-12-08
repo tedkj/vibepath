@@ -52,7 +52,14 @@ const FOS_PICKFOLDERS: u32 = 0x20;
 const FOS_FORCEFILESYSTEM: u32 = 0x40;
 const FOS_PATHMUSTEXIST: u32 = 0x800;
 
+/// The vtable of a COM object, read as `T`.
+///
+/// # Safety
+/// `p` must be a live, non-null COM interface pointer whose vtable starts with the slots `T`
+/// lays out, in Windows' order; the reference must not be used after the object is released.
 unsafe fn vtbl<T>(p: Raw) -> &'static T {
+    // SAFETY: the caller hands a live interface pointer; a COM object's first field is its vtable
+    // pointer, and the vtable outlives every use here (each ends before the object's release).
     unsafe { &**(p as *mut *const T) }
 }
 
@@ -60,6 +67,8 @@ fn item_for(path: &Path) -> Option<Raw> {
     use windows_sys::Win32::UI::Shell::SHCreateItemFromParsingName;
     let w = crate::host::wide_path(path);
     let mut item: Raw = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated path that lives through the call, IShellItem's IID and an out
+    // pointer; the item handed back is the caller's to release.
     let hr = unsafe { SHCreateItemFromParsingName(w.as_ptr(), std::ptr::null_mut(), &IID_ISHELLITEM, &mut item) };
     if hr >= 0 && !item.is_null() { Some(item) } else { None }
 }
@@ -68,6 +77,11 @@ fn item_for(path: &Path) -> Option<Raw> {
 fn run(owner: HWND, save: bool, title: &str, start: Option<&Path>, name: &str) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use windows_sys::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, SIGDN_FILESYSPATH};
+    // SAFETY: COM on this thread (a thread of its own, uninitialized at the end). Every vtable
+    // call goes to an object CoCreateInstance or get_result just handed over (checked non-null,
+    // the slots laid out as IFileDialog and IShellItem declare them), with strings that live
+    // through the call; each object is released once, after its last use. The path Windows hands
+    // back is read up to its NUL and freed with CoTaskMemFree, as the API says.
     unsafe {
         CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         let mut dlg: Raw = std::ptr::null_mut();

@@ -21,8 +21,11 @@ written in Rust with a native Slint interface, with no browser engine inside.
 - **Admin rights only for the PC-wide PATH:** one Windows prompt per change, in a short helper that
   does that one job and exits. Your own PATH needs none, and VibePath itself never runs elevated.
 - **Keeps** its settings in `%APPDATA%\com.tedkj.vibepath` and the PATH journal with the `.reg`
-  copies in `%LOCALAPPDATA%\com.tedkj.vibepath`. For the PC-wide PATH only, the helper also keeps its own
-  undo records in `HKLM\SOFTWARE\VibePath`, where only administrators can write.
+  copies in `%LOCALAPPDATA%\com.tedkj.vibepath`. The journal files each change under this PC's
+  machine ID and your account's ID (its SID), so one stick can serve several PCs and people; both
+  stay in that file and are never sent anywhere. For the PC-wide PATH only, the helper
+  also keeps its own undo records in `HKLM\SOFTWARE\VibePath`, where only administrators can
+  write.
 - **Portable:** with a file named `portable` beside `VibePath.exe`, or on a USB stick or SD card,
   it keeps everything in `VibePath-data` beside the exe instead.
 
@@ -214,7 +217,12 @@ Get-FileHash .\VibePath_0.2.2-preview_x64-setup.exe
 ```
 
 Uninstalling (Settings › Apps) removes the app and leaves your settings and the PATH journal where
-they are, so a reinstall finds them.
+they are, so a reinstall finds them. The helper's undo records in `HKLM\SOFTWARE\VibePath` stay
+too. To remove them, run this in a terminal started as administrator:
+
+```powershell
+reg delete HKLM\SOFTWARE\VibePath /f
+```
 
 ## What is in this repository
 

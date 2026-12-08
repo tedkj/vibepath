@@ -2,7 +2,8 @@
 //! pattern). The app never runs elevated for this, not even when it was started elevated (one
 //! code path). It creates a named pipe first (`\\.\pipe\vibepath-<128-bit random hex>`, one
 //! instance, first instance only, remote clients rejected, a DACL for the current user's SID
-//! only), then relaunches its own exe from its final path with `ShellExecuteExW` verb `runas`:
+//! and elevated Administrators: an administrator's password typed at the prompt runs the helper
+//! as that administrator), then relaunches its own exe from its final path with `ShellExecuteExW` verb `runas`:
 //! `VibePath.exe --helper machine-path-set <pipe>` (one UAC prompt; declining changes nothing).
 //! The client must be that very process (`GetNamedPipeClientProcessId` against the PID
 //! ShellExecuteEx returned) running this very exe (`QueryFullProcessImageNameW`, compared by file
@@ -385,10 +386,11 @@ pub(crate) fn strip_verbatim(p: &[u16]) -> Option<Vec<u16>> {
 
 /// Why the helper ended before it connected, from its exit code (the helper's own codes: 5 the
 /// pipe or its server was wrong, 3 not elevated). Another administrator's credentials at the
-/// prompt run it as that account, which the pipe (this user's SID only) refuses: code 5.
+/// prompt run it as that account; the pipe admits an elevated administrator, so that should get
+/// through. If it still does not, signing in as that administrator does.
 pub fn gone_before_connect(exit: Option<u32>) -> String {
     match exit {
-        Some(5) => "the helper could not reach VibePath (another administrator's credentials?): run VibePath in an administrator's session".into(),
+        Some(5) => "the helper started but could not connect back to VibePath (if Windows asked for another account's password, run VibePath while signed in as that administrator)".into(),
         Some(3) => "Windows started the helper without administrator rights".into(),
         _ => "the helper ended before it connected".into(),
     }
@@ -672,13 +674,19 @@ mod sys {
         ok && e.TokenIsElevated != 0
     }
 
-    struct UserOnly {
+    /// A security descriptor whose DACL allows the current user and elevated Administrators (read
+    /// and write). The Administrators entry matches only an elevated token: when a standard user
+    /// types an administrator's password at the Windows prompt, the helper runs as that
+    /// administrator and must still reach the pipe. Who may open the pipe is not the gate: the app
+    /// takes as its client only the process it launched, running this very exe.
+    struct UserAndAdmins {
         _token_user: Vec<u64>,
+        _admins: Vec<u64>,
         _acl: Vec<u64>,
         sd: Box<SECURITY_DESCRIPTOR>,
     }
 
-    fn user_only() -> Option<UserOnly> {
+    fn user_and_admins() -> Option<UserAndAdmins> {
         let mut tok: HANDLE = std::ptr::null_mut();
         // SAFETY: the current process's token, query only; closed below.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
@@ -694,13 +702,24 @@ mod sys {
         }
         // SAFETY: the buffer holds a TOKEN_USER written by the call above.
         let sid = unsafe { (*(tu.as_ptr() as *const TOKEN_USER)).User.Sid };
+        // SAFETY: `sid` points into `tu`, a TOKEN_USER the call above filled.
         let sid_len = unsafe { GetLengthSid(sid) } as usize;
-        let acl_len = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() + sid_len;
+        let mut admins = vec![0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+        let mut admins_len = SECURITY_MAX_SID_SIZE;
+        // SAFETY: a buffer of SECURITY_MAX_SID_SIZE bytes for the well-known SID, its size given.
+        if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), admins.as_mut_ptr().cast(), &mut admins_len) } == 0 {
+            return None;
+        }
+        let acl_len = size_of::<ACL>() + 2 * size_of::<ACCESS_ALLOWED_ACE>() + sid_len + admins_len as usize;
         let mut acl = vec![0u64; acl_len.div_ceil(8)];
         let pacl = acl.as_mut_ptr() as *mut ACL;
-        // SAFETY: an ACL buffer of `acl_len` bytes; one ACE for the user's SID.
+        // SAFETY: an ACL buffer of `acl_len` bytes, room for two ACEs: the user's SID and
+        // Administrators', both valid SIDs in buffers that outlive the call.
         unsafe {
-            if InitializeAcl(pacl, acl_len as u32, ACL_REVISION) == 0 || AddAccessAllowedAce(pacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, sid) == 0 {
+            if InitializeAcl(pacl, acl_len as u32, ACL_REVISION) == 0
+                || AddAccessAllowedAce(pacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, sid) == 0
+                || AddAccessAllowedAce(pacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, admins.as_mut_ptr().cast()) == 0
+            {
                 return None;
             }
         }
@@ -712,7 +731,7 @@ mod sys {
                 return None;
             }
         }
-        Some(UserOnly { _token_user: tu, _acl: acl, sd })
+        Some(UserAndAdmins { _token_user: tu, _admins: admins, _acl: acl, sd })
     }
 
     pub struct Server {
@@ -733,7 +752,7 @@ mod sys {
     pub fn create() -> Result<Server, String> {
         let r = random16().ok_or("no random numbers from the system")?;
         let name = pipe_name(&r);
-        let sec = user_only().ok_or("the pipe's access rules could not be made")?;
+        let sec = user_and_admins().ok_or("the pipe's access rules could not be made")?;
         let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: (&*sec.sd as *const SECURITY_DESCRIPTOR) as *mut _, bInheritHandle: 0 };
         let w = crate::host::wide(&name);
         // SAFETY: a NUL-terminated name and attributes that live through the call.
