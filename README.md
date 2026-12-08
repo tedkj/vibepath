@@ -20,6 +20,8 @@ written in Rust with a native Slint interface, with no browser engine inside.
   it was.
 - **Admin rights only for the PC-wide PATH:** one Windows prompt per change, in a short helper that
   does that one job and exits. Your own PATH needs none, and VibePath itself never runs elevated.
+  The helper is this same program, started again with administrator rights. The Windows prompt
+  shows its publisher. Check it before you agree.
 - **Keeps** its settings in `%APPDATA%\com.tedkj.vibepath` and the PATH journal with the `.reg`
   copies in `%LOCALAPPDATA%\com.tedkj.vibepath`. The journal files each change under this PC's
   machine ID and your account's ID (its SID), so one stick can serve several PCs and people; both
@@ -33,6 +35,10 @@ written in Rust with a native Slint interface, with no browser engine inside.
 
 Only network shares that are on your PATH, to see that they exist, and getvibeware.com when you
 press About's "Check this install". No accounts, no ads, no telemetry.
+
+The check of this copy's own files stays offline, so it does not ask whether the signing
+certificate was revoked. It compares each file with the signed release list instead. An old copy
+of that list can hide that a newer version exists. It cannot make a changed file pass.
 
 ## From a script or an AI agent
 
@@ -204,6 +210,9 @@ changes the window's settings; beside the journal it keeps only its own files (p
 the cool-down stamp) in VibePath's data folder, and writes the .reg file `export` is told to. `VibePath.exe` itself still takes no options of
 the command line's.
 
+`cli_guard.rs` and `cli_core.rs` in `src\` are the same files in every VibeWare app, byte for
+byte. Not every app uses every part of them.
+
 ## Download
 
 Get the installer from [Releases](https://github.com/tedkj/vibepath/releases), or from
@@ -216,12 +225,20 @@ the installer's SHA-256 with the one on the release page:
 Get-FileHash .\VibePath_0.2.2-preview_x64-setup.exe
 ```
 
-Uninstalling (Settings › Apps) removes the app and leaves your settings and the PATH journal where
-they are, so a reinstall finds them. The helper's undo records in `HKLM\SOFTWARE\VibePath` stay
-too. To remove them, run this in a terminal started as administrator:
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
+Uninstalling (Settings › Apps) removes both exes, the uninstaller itself, the licence files, the
+Start menu shortcut, the install folder when nothing else is left in it, and the uninstall entry
+in the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibePath`). It leaves
+your settings in `%APPDATA%\com.tedkj.vibepath` and the PATH journal, the `.reg` copies and the
+command line's files in `%LOCALAPPDATA%\com.tedkj.vibepath` where they are, so a reinstall finds
+them. Delete those folders yourself to remove everything. The helper's undo records in
+`HKLM\SOFTWARE\VibePath` stay too. To remove them, run this in a terminal started as
+administrator:
 
 ```powershell
-reg delete HKLM\SOFTWARE\VibePath /f
+reg delete "HKLM\SOFTWARE\VibePath" /f
 ```
 
 ## What is in this repository
@@ -236,7 +253,8 @@ reg delete HKLM\SOFTWARE\VibePath /f
 
 ## Building from source
 
-You need a current stable Rust toolchain on Windows (the MSVC target).
+You need Rust on Windows (the MSVC target). `rust-toolchain.toml` pins Rust 1.99.1, and rustup
+picks it up by itself.
 
 ```sh
 cargo build --release --locked
@@ -244,6 +262,13 @@ cargo build --release --locked
 
 The app is then at `target\release\vibepath.exe`, its command line at
 `target\release\vibepath-cli.exe`.
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published.
+
+`cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for crates that
+the UI toolkit (Slint) pulls in. Those have no fixed version upstream yet.
 
 ### Building the installer
 
