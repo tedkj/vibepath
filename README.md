@@ -210,8 +210,8 @@ changes the window's settings; beside the journal it keeps only its own files (p
 the cool-down stamp) in VibePath's data folder, and writes the .reg file `export` is told to. `VibePath.exe` itself still takes no options of
 the command line's.
 
-`cli_guard.rs` and `cli_core.rs` in `src\` are the same files in every VibeWare app, byte for
-byte. Not every app uses every part of them.
+The command line's shared plumbing (`cli_guard` and `cli_core`) is the `vibeware-cli` library,
+the same for every VibeWare app. Not every app uses every part of it.
 
 ## Download
 
