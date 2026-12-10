@@ -1386,6 +1386,9 @@ pub struct Services {
     /// Every folder of the app's (the profile's, a portable copy's, a dev home's), which `--out`
     /// never writes into.
     pub own: Vec<PathBuf>,
+    /// A portable copy's exe folder: its `VibePath-data` is made right before the first write
+    /// (`data_root`). None for an installed copy.
+    pub portable: Option<PathBuf>,
     /// `--out`: the file written whole or not at all (`cli_guard::write_output`).
     pub write: WriteFn,
     /// What is at a path now (`cli_guard::probe`), asked only of a path the path rule took.
@@ -1470,7 +1473,7 @@ impl Services {
         let place_fn: PlaceFn = Arc::new(place);
         let judge = Judge::new(place_fn.clone());
         let elevated = guard::elevation();
-        let (paths, own) = folders();
+        let (paths, own, portable) = folders();
         let dirs = env::sys::system_dirs();
         Services {
             folder: Box::new(judge_folder),
@@ -1488,6 +1491,7 @@ impl Services {
             accounts: other_accounts(&env::sys::user_sid(), &env::sys::profile_dir_unverified()),
             paths,
             own,
+            portable,
             write: Box::new(guard::write_output),
             probe: Box::new(guard::probe),
             connected: Box::new(guard::session_servers),
@@ -1528,25 +1532,44 @@ impl Places for Services {
 /// (`portable::has_marker`, `on_removable`: `portable::detect` would write a probe file there);
 /// else the profile's (`host::paths_unverified`: fetched without Windows checking that they are
 /// there, so a profile redirected to a share is never contacted; `cli_guard::on_this_pc` judges the text).
-/// Beside them every one of those, which `--out` never writes into.
-pub fn folders() -> (crate::host::Paths, Vec<PathBuf>) {
+/// Beside them every one of those, which `--out` never writes into, and a portable copy's exe
+/// folder.
+pub fn folders() -> (crate::host::Paths, Vec<PathBuf>, Option<PathBuf>) {
     let installed = crate::host::paths_unverified();
     let exe = std::env::current_exe().unwrap_or_default();
-    let portable = exe.parent().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(crate::portable::paths);
+    #[allow(unused_mut)]
+    let mut beside = exe.parent().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(Path::to_path_buf);
     let mut own = vec![installed.config.clone(), installed.local_data.clone()];
     if let Some(dir) = exe.parent() {
         let q = crate::portable::paths(dir);
         own.extend([q.config, q.local_data]);
     }
     #[allow(unused_mut)]
-    let mut chosen = portable.unwrap_or(installed);
+    let mut chosen = beside.as_deref().map(crate::portable::paths).unwrap_or(installed);
     // Live checks only: a dev home stands in for the app's folders. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
     if let Some(home) = std::env::var_os("VIBEPATH_DEV_HOME").map(PathBuf::from) {
         chosen = crate::host::Paths { config: home.join("config"), local_data: home.join("local") };
         own.extend([chosen.config.clone(), chosen.local_data.clone()]);
+        beside = None;
     }
-    (chosen, own)
+    (chosen, own, beside)
+}
+
+/// A portable copy's `VibePath-data`, before a command writes into it: with `make`, made first,
+/// right before the first write (the shared library makes the data folders below it, but not
+/// this one; a failure to make it is left to the write that follows, which refuses in its own
+/// words). One that is a link is refused: the library would go through it.
+fn data_root(s: &Services, make: bool) -> Result<(), Failure> {
+    if let Some(dir) = &s.portable {
+        if make {
+            let _ = crate::portable::make_data_root(dir);
+        }
+        if crate::portable::data_root_is_link(dir) {
+            return Err(Failure::refused("VibePath-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
+        }
+    }
+    Ok(())
 }
 
 // ---------- VibePath's own folders off this PC (a profile kept on a server) ----------
@@ -1836,7 +1859,9 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
         // Both need VibePath's own data folder (the journal, the cool-down's stamp): one that is not
         // on this PC is refused before anything there is opened.
         Line::History { values, private } => own_data_here(s).map(|_| history_cmd(values, private, call, s)),
-        Line::Broadcast => match own_data_here(s) {
+        // The commands that write there also refuse a portable copy's data folder that is a link
+        // (`data_root`), before anything there is read or written.
+        Line::Broadcast => match own_data_here(s).and_then(|_| data_root(s, false)) {
             Ok(()) => return broadcast_cmd(s),
             Err(f) => Err(f),
         },
@@ -1844,12 +1869,12 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
         // VibePath's own data folder, and apply and undo write the journal there: none of it off
         // this PC.
         Line::Plan { hive: Hive::Machine, edits, private } if !machine_here(s) => plan_cmd(Hive::Machine, &edits, private, s),
-        Line::Plan { hive, edits, private } => own_data_here(s).and_then(|_| plan_cmd(hive, &edits, private, s)),
-        Line::Apply { id } => match own_data_here(s) {
+        Line::Plan { hive, edits, private } => own_data_here(s).and_then(|_| data_root(s, false)).and_then(|_| plan_cmd(hive, &edits, private, s)),
+        Line::Apply { id } => match own_data_here(s).and_then(|_| data_root(s, false)) {
             Ok(()) => return apply_cmd(&id, s),
             Err(f) => Err(f),
         },
-        Line::Undo { id } => match own_data_here(s) {
+        Line::Undo { id } => match own_data_here(s).and_then(|_| data_root(s, false)) {
             Ok(()) => return undo_cmd(id, s),
             Err(f) => Err(f),
         },
@@ -3044,6 +3069,8 @@ fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'sta
 /// down, the missing folders made one at a time by the handle of the one above, and the last one
 /// held so it cannot be swapped while the stamp is read and written.
 fn stamp_folder(s: &Services) -> Result<guard::OwnFolder, Failure> {
+    // A fresh portable copy has no VibePath-data yet: made first.
+    data_root(s, true)?;
     guard::own_folder(&s.paths.local_data, &["companion"], true).map_err(|r| {
         let detail = match r.os_error() {
             Some(code) => crate::host::code_words(code),
@@ -4088,6 +4115,10 @@ fn own_temp_name(s: &str) -> bool {
 /// no link from the data folder down, made one folder at a time when `make`). None: not there
 /// (and not made).
 fn plans_folder(s: &Services, make: bool) -> Result<Option<guard::OwnFolder>, Failure> {
+    // A fresh portable copy has no VibePath-data yet: made first when the plans folder is.
+    if make {
+        data_root(s, true)?;
+    }
     match guard::own_folder(&s.paths.local_data, &["companion", "plans"], make) {
         Ok(f) => Ok(Some(f)),
         Err(guard::WalkRefusal::Missing { .. }) if !make => Ok(None),
@@ -4917,6 +4948,8 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
     };
     let which = hive.word();
     let file = s.paths.local_data.join("journal.json");
+    // A fresh portable copy has no VibePath-data yet: made before the copy and the journal.
+    data_root(s, true)?;
     let me = crate::store_lock::Owner::me().ok_or_else(|| Failure::new("io", "This program's start could not be read, so its change could not be recorded and nothing was changed."))?;
     // 3. The first change on this PC: the original value as a .reg copy, never replaced.
     if let Some(orig) = &c.expected {

@@ -417,6 +417,14 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             }
             return Ok(());
         }
+        // The lock's folder is made when missing, but not a missing one above it: a fresh portable
+        // copy's `VibePath-data` is made first (one folder; in the profile that is AppData, always
+        // there), so the very first write takes the lock too.
+        if self.locked
+            && let Some(up) = self.path.parent().and_then(Path::parent)
+        {
+            let _ = std::fs::create_dir(up);
+        }
         // Held until this returns: the read below, the changes and the write are one step for
         // every other writer of the file.
         let _held = if self.locked { crate::store_lock::for_window_within(&self.path, wait).map_err(|b| self.blocked_words(b))? } else { None };

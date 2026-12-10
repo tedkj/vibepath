@@ -111,17 +111,42 @@ pub fn writable(dir: &Path) -> bool {
     }
 }
 
-/// The mode for an exe at `exe`.
+/// The mode for an exe at `exe`. A `VibePath-data` beside it that is a link makes the copy
+/// read-only, so nothing is read or written through it.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
         return Mode::Installed;
     }
-    if writable(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
+    if writable(&dir) && !data_root_is_link(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
 }
+
+/// The data folder's name beside the exe.
+pub const DATA: &str = "VibePath-data";
 
 /// The settings folders of a portable copy.
 pub fn paths(dir: &Path) -> crate::host::Paths {
-    let data = dir.join("VibePath-data");
+    let data = dir.join(DATA);
     crate::host::Paths { config: data.join("config"), local_data: data.join("local") }
+}
+
+/// Makes `<dir>\VibePath-data`, the one folder above the data folders, right before the command
+/// line's first write: the shared library makes the data folder and the parts below it, but not
+/// a missing folder above it. Only that one folder, never the exe's folder; one already there is
+/// fine (`data_root_is_link` then says whether it may be used).
+pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(dir.join(DATA)) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        r => r,
+    }
+}
+
+/// Whether `<dir>\VibePath-data` is a link (a junction or a symbolic link). The shared library
+/// takes no link from the data folder down, but this one sits above it, where the library goes
+/// through a junction to a local disk: so the window and the command line refuse such a link
+/// themselves, or anyone holding the stick could send their writes into another folder.
+pub fn data_root_is_link(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
