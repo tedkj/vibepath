@@ -147,7 +147,7 @@ A real run, trimmed where it says `...` (the profile folder's name shown as `me`
 > VibePath-cli.exe which python --shell cmd
 {
   "app": "vibepath",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "contract": 2,
   "elevated": false,
   "command": "which",
@@ -210,7 +210,7 @@ changes the window's settings; beside the journal it keeps only its own files (p
 the cool-down stamp) in VibePath's data folder, and writes the .reg file `export` is told to. `VibePath.exe` itself still takes no options of
 the command line's.
 
-The command line's shared plumbing (`cli_guard` and `cli_core`) is the `vibeware-cli` library,
+The command line's shared plumbing (`cli_guard` and `cli_core`) is the [`vibeware-cli`](https://github.com/tedkj/vibeware-cli) library,
 the same for every VibeWare app. Not every app uses every part of it.
 
 ## Download
@@ -222,7 +222,7 @@ Kenneth Johansen" (the certificate's name; right-click, Properties › Digital S
 the installer's SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\VibePath_0.2.3_x64-setup.exe
+Get-FileHash .\VibePath_0.2.4_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
