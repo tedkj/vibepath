@@ -1,16 +1,16 @@
 //! A small JSON file the app remembers things in (theme, window choices, recent entries).
 //! Missing or garbled means defaults, but a garbled file is never written over: the first save
-//! keeps it aside as `prefs.json.broken` (replacing an older copy; VibeBackup BA-3), and the
+//! keeps it aside as `prefs.json.broken` (replacing an older copy, as in VibeBackup), and the
 //! window says so (a file that turns garbled while the window is open too: `take_garbled`). A
-//! `stamped` store (VibePath's journal.json, RL2-4) never replaces an older copy: each one is
+//! `stamped` store (VibePath's journal.json) never replaces an older copy: each one is
 //! kept under its own name, `journal.json.broken-<yyyyMMdd-HHmmss>` (`-2`, `-3`… in one second). A
 //! file that is there but cannot be read right now is never overwritten. The window's changes
 //! are kept as changes, not as a merged value: every write reads the file afresh and puts the
 //! unwritten changes onto what it read, so another instance's prefs stay, even when this window
-//! started on defaults because the file could not be read then (R2-TRACE-1, R2-SCAN-1). Writes
+//! started on defaults because the file could not be read then. Writes
 //! happen off the UI thread, whole or not at all.
 //!
-//! A `locked` store (journal.json: the window and VibePath-cli.exe may both write it, F17) takes
+//! A `locked` store (journal.json: the window and VibePath-cli.exe may both write it) takes
 //! the journal's lock across processes (`crate::store_lock`) around every read-change-write, so
 //! a companion's write and this window's never interleave and a change chosen from the file (a
 //! new entry's id) is chosen from the file as it is then. Lock held by another for the whole
@@ -53,7 +53,7 @@ pub struct Store<T> {
     /// Where the last garbled file was kept (what the window names).
     kept: Arc<Mutex<Option<PathBuf>>>,
     /// How many keeps have set `kept`, counted under its lock: a `load` that read a garble
-    /// clears the name only when no keep came after its read (RI3-4).
+    /// clears the name only when no keep came after its read.
     keeps: Arc<AtomicU64>,
     /// `locked`: every write takes the journal's lock across processes first.
     locked: bool,
@@ -178,13 +178,13 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         }
     }
 
-    /// A file another process writes too (journal.json, F17): every write of this store takes the
+    /// A file another process writes too (journal.json): every write of this store takes the
     /// journal's lock across processes first (`store_lock::for_window`).
     pub fn locked(self) -> Store<T> {
         Store { locked: true, ..self }
     }
 
-    /// Each garbled file kept under its own name, never over an older one (RL2-4):
+    /// Each garbled file kept under its own name, never over an older one:
     /// `<name>.broken-<stamp()>`, then `-2`, `-3`… while that is taken (no cap).
     pub fn stamped(self, stamp: fn() -> String) -> Store<T> {
         Store { stamp: Some(stamp), ..self }
@@ -246,8 +246,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
                 self.broken.store(true, Ordering::Relaxed);
                 self.noted.store(true, Ordering::SeqCst);
                 // This garble is not kept anywhere yet: a copy kept before holds an older one,
-                // so the window must not name it (RL4-1). The next keep sets it again. Unless a
-                // save beside this load kept it after the read (RI3-4): then the name is this
+                // so the window must not name it. The next keep sets it again. Unless a
+                // save beside this load kept it after the read: then the name is this
                 // garble's copy, and stays.
                 let mut kept = lock(&self.kept);
                 if self.keeps.load(Ordering::SeqCst) == keeps {
@@ -279,7 +279,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     }
 
     /// Whether the file is there but cannot be read right now, with `read_now`'s retry (a
-    /// companion's rename is not "cannot be read", LOCK-N-5). A memory store has no file: never.
+    /// companion's rename is not "cannot be read"). A memory store has no file: never.
     pub fn unreadable_now(&self) -> bool {
         !self.memory && matches!(self.read_now(), Err(e) if e.kind() != std::io::ErrorKind::NotFound)
     }
@@ -378,8 +378,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     }
 
     /// `flush` at exit: a `locked` store waits for the journal's lock at most
-    /// `store_lock::EXIT_WAIT`, so the exit's two seconds still hold the other files' writes
-    /// (LOCK-N-4).
+    /// `store_lock::EXIT_WAIT`, so the exit's two seconds still hold the other files'
+    /// writes.
     pub fn flush_at_exit(&self) {
         let _w = lock(&self.write);
         if self.stopped() {
@@ -389,7 +389,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
     }
 
     /// One change that must be in the file before the caller goes on (the journal's record of a
-    /// PATH change, SOL-PATH-1): written now with whatever else waits, or, when the file cannot
+    /// PATH change): written now with whatever else waits, or, when the file cannot
     /// be written, taken back out (it never lands later) and why in words. A memory store
     /// (the announced read-only portable mode) always takes it.
     pub fn save(&self, f: Change<T>) -> Result<(), String> {

@@ -78,7 +78,7 @@ impl Services {
     /// `net::fetch_release_list`, and is the only place that names it.
     pub fn system(mode: Mode, local_dir: Option<PathBuf>, fetch: Fetcher<str, Fetched>) -> Services {
         // The exe's identity as this process started from it, taken now, before an install
-        // could replace it, and handed to every check (FED3, RVD7).
+        // could replace it, and handed to every check.
         let started = crate::trust::exe_identity();
         Services {
             copy: Box::new(|t| crate::host::copy_text(t).is_ok()),
@@ -123,7 +123,7 @@ const CHECK_POLL_MS: u64 = 50;
 /// said where portable mode is (the chip's tip; it was About's portable paragraph).
 const PORTABLE_TRACE: &str = "Nothing goes to this PC but the PATH changes you apply (and the PC-wide PATH's undo records), and Windows still records that a program ran (Prefetch, recent-programs lists).";
 
-/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE, review RAB-3):
+/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE):
 /// past it the answer is `TimedOut`, whatever the site or a proxy is doing, and the thread is
 /// left to end by itself (the real fetcher's read loop stops at the same deadline, and WinHTTP's
 /// own timeouts bound each step); its late answer goes nowhere.
@@ -355,7 +355,7 @@ pub struct PathRead {
     pub entries: Vec<health::Entry>,
     pub read_at: i64,
     /// The hives whose Path holds text after its first NUL (`System::path_holds_more`): shown
-    /// only up to it, so the editor can't change it (RVD5).
+    /// only up to it, so the editor can't change it.
     pub hidden: Vec<Hive>,
 }
 
@@ -390,10 +390,10 @@ pub fn helper_refused(r: helper::Reason) -> String {
     format!("the helper refused: {}.", r.words())
 }
 
-/// After an Undo is refused: what the Preview it opens shows (RU-5).
+/// After an Undo is refused: what the Preview it opens shows.
 pub const BACK_PREVIEW: &str = "The Preview shows the way back to the value before that change, as a new change.";
 
-/// After an Undo is refused while the editor holds edits not applied yet (RPS-5).
+/// After an Undo is refused while the editor holds edits not applied yet.
 pub const EDITS_KEPT: &str = "The editor holds edits not applied yet, so they were kept: Apply or Cancel them, then Undo again for the way back.";
 
 /// Why a change was refused or taken back because journal.json could not be saved.
@@ -401,7 +401,7 @@ fn journal_unsaved(why: &str, so: &str) -> String {
     format!("journal.json could not be saved ({why}), {so}: Undo needs it.")
 }
 
-/// The name a garbled journal.json was kept under (`journal.json.broken-<yyyyMMdd-HHmmss>`, RL2-4).
+/// The name a garbled journal.json was kept under (`journal.json.broken-<yyyyMMdd-HHmmss>`).
 fn kept_name(store: &journal::Store) -> String {
     store.kept_aside().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "journal.json.broken-<date>-<time>".into())
 }
@@ -467,9 +467,9 @@ struct State {
     editor: Option<Editor>,
     editor_sel: usize,
     /// The editor was reloaded by an Apply that found PATH changed; the read that follows tells
-    /// whether that value hides text, and Apply is off until it lands (review RVD2-3).
+    /// whether that value hides text, and Apply is off until it lands.
     editor_unread: bool,
-    /// The Preview reads PATH again when it opens (review RVD3-4): Apply is off until that read
+    /// The Preview reads PATH again when it opens: Apply is off until that read
     /// lands, and the Preview is shown from it.
     preview_reading: bool,
     /// Prepare the fix waits for the PATH read: the folder to move above WindowsApps.
@@ -669,7 +669,7 @@ impl App {
         let installed = !self.svc.mode.portable();
         std::thread::spawn(move || {
             let local = inspect(&installed);
-            // The exe updated or replaced under this one while it ran: nothing to compare (FED3).
+            // The exe updated or replaced under this one while it ran: nothing to compare.
             let rows = if local.replaced {
                 crate::check::replaced_rows(&release, &local)
             } else {
@@ -794,8 +794,8 @@ impl App {
     /// At exit (and in tests): running work is told to end, the prefs thread hands its last
     /// change to the store (at most two seconds), then what is unwritten is written, the journal
     /// first, on a thread of its own, waited for at most two seconds too: a prefs file on a share
-    /// that stopped answering never holds the window's thread for good (VibePing PING-8, review
-    /// X15CON-4). A prefs thread still busy then is not waited for (the journal is still
+    /// that stopped answering never holds the window's thread for good (as in VibePing).
+    /// A prefs thread still busy then is not waited for (the journal is still
     /// written): the prefs store is stopped (`Store::stop`, the prefs store only, never the
     /// journal's), so its writer writes nothing more, and the changes it had not written are
     /// lost, unsaid, as when the process ends. The same when the last writes are not done in
@@ -813,7 +813,7 @@ impl App {
         std::thread::spawn(move || {
             // The journal before prefs (a prefs file on a share that hangs must not keep it from
             // being written), its lock waited for only briefly so a companion holding it cannot
-            // use up the two seconds (LOCK-N-4).
+            // use up the two seconds.
             journal.flush_at_exit();
             if let Some(store) = store {
                 store.flush();
@@ -1036,7 +1036,7 @@ impl App {
                 self.render();
                 let open = self.ui().is_some_and(|ui| ui.get_preview_open());
                 if let (Followed::OverEdits, Some(hive)) = (followed, hive) {
-                    // The edits were made on a value that is no longer there (RVD3-3): back to
+                    // The edits were made on a value that is no longer there: back to
                     // the editor, which holds it as it is now.
                     if let Some(ui) = self.ui() {
                         ui.set_preview_open(false);
@@ -1650,7 +1650,7 @@ impl App {
 
     // ---- Preview and Apply ----
 
-    /// The Preview, from PATH read again (review RVD3-4): a value mended in regedit while the
+    /// The Preview, from PATH read again: a value mended in regedit while the
     /// editor is open is seen by opening the Preview again, which its words say.
     fn open_preview(&self) {
         let missing: Vec<W> = {
@@ -1731,7 +1731,7 @@ impl App {
         let changed = ed.changed();
         notes.push(Line { text: s(format!("{}: {}.", ed.hive.word(), if changed && summary == "no change" { "the text changes (case, spaces or empty entries)".to_string() } else { summary.clone() })), state: 2, mono: false, strong: true });
         // A value shown only in part (another type, text hidden after its first NUL) can't be
-        // changed here: said in place of a conversion Apply would refuse, and Apply off (RVD5).
+        // changed here: said in place of a conversion Apply would refuse, and Apply off.
         let partial = ed.loaded.as_ref().and_then(|v| partial_value(ed.hive, v.kind, ed.hidden, false));
         if let Some(v) = &ed.loaded
             && v.kind != Kind::ExpandSz
@@ -1762,7 +1762,7 @@ impl App {
         // A value no Apply would write (the helper's rules, for both hives): said, and Apply off.
         let refused = helper::check_value(&ed.value());
         if let Some(r) = refused {
-            // R-PATH-3: a hidden character is named with its entry, so it can be cleaned.
+            // A hidden character is named with its entry, so it can be cleaned.
             let text = match ed.first_bad() {
                 Some((i, n)) if matches!(r, helper::Reason::BadChar) => {
                     let more = if n > 1 { format!(" (and {} more)", plural(n - 1, "entry", "entries")) } else { String::new() };
@@ -1772,7 +1772,7 @@ impl App {
             };
             notes.insert(1, Line { text: s(text), state: health::DANGER, mono: false, strong: true });
         }
-        // The read this Preview started (RVD3-4): off until it lands; a read that failed keeps
+        // The read this Preview started: off until it lands; a read that failed keeps
         // it off, saying how to try again. Either way the type and hidden text the editor holds
         // are not fresh, so "can't be changed here" waits for a read that worked.
         let (reading, failed, unread) = {
@@ -1792,7 +1792,7 @@ impl App {
             notes.insert(1, Line { text: s(format!("Apply is off: {} PATH could not be read again ({e}). Close this and open Preview again to try again.", ed.hive.word())), state: health::DANGER, mono: false, strong: true });
         } else if unread {
             // Reloaded by an Apply that found PATH changed: off until a read says whether the
-            // new value hides text (review RVD2-3).
+            // new value hides text.
             notes.insert(1, Line { text: s(format!("Apply is off until {} PATH is read again. Close this and open Preview again to read it.", ed.hive.word())), state: 0, mono: false, strong: false });
         }
         let busy = self.st.borrow().applying;
@@ -1808,7 +1808,7 @@ impl App {
         });
     }
 
-    /// Apply the editor's value (steps 1-6 of SPEC section 6) on a worker.
+    /// Apply the editor's value on a worker.
     fn apply(&self) {
         let Some(ed) = self.st.borrow().editor.clone() else { return };
         if self.st.borrow().applying || !ed.changed() {
@@ -1868,7 +1868,7 @@ impl App {
             Applied::ChangedSince { hive, now } => {
                 // Reload, nothing written. Whether the new value hides text after its first part
                 // comes with the read below, never from the old value: Apply is off until it
-                // lands (review RVD2-3).
+                // lands.
                 let mut st = self.st.borrow_mut();
                 if let Some(e) = st.editor.as_mut().filter(|e| e.hive == hive) {
                     *e = Editor::new(hive, now.value().cloned());
@@ -1883,7 +1883,7 @@ impl App {
                 self.read_path();
             }
             Applied::NotDone { hive, why, .. } => {
-                // RU-5: an Undo the helper has no record of: the way back as a new change.
+                // An Undo the helper has no record of: the way back as a new change.
                 let undone = self.st.borrow_mut().undoing.take();
                 let back = undone.filter(|_| why == helper_refused(helper::Reason::NotRecorded)).and_then(|e| e.before);
                 match back {
@@ -2016,7 +2016,7 @@ impl App {
             // An entry still waiting (its save failed) is tried again first.
             store.flush();
             let j = store.load();
-            // A companion's rename is not "cannot be read now" (LOCK-N-5); a memory store: never.
+            // A companion's rename is not "cannot be read now"; a memory store: never.
             let blind = store.unreadable_now();
             let note = if store.broken() && store.kept_aside().is_some() {
                 format!("journal.json could not be read: it is kept as {}, and this window's entries are saved in its place.", kept_name(&store))
@@ -2044,7 +2044,7 @@ impl App {
         let now = self.svc.system.read(hive, "Path");
         match journal::undo(&e, &now) {
             Err(why) => {
-                // RU-5: the way back is the value before this change (this entry's own version is
+                // The way back is the value before this change (this entry's own version is
                 // the value now), as a previewed new change, when there is one to go to.
                 let back = e.before.as_ref().filter(|b| match &now {
                     env::Read::Value(v) => !b.equals(v),
@@ -2090,9 +2090,9 @@ impl App {
         self.preview_version(hive, e.after.as_ref());
     }
 
-    /// RU-5: a refused Undo's way back (the value before that change) as a previewed new change,
+    /// A refused Undo's way back (the value before that change) as a previewed new change,
     /// unless the editor holds edits not applied yet: those are kept, never replaced unasked
-    /// (RPS-5; the explicit "Restore this version…" still replaces them).
+    /// (the explicit "Restore this version…" still replaces them).
     fn way_back(&self, hive: Hive, why: &str, before: &journal::Value) {
         let edits = self.st.borrow().editor.as_ref().is_some_and(|ed| ed.entries != Editor::new(ed.hive, ed.loaded.clone()).entries);
         if edits {
@@ -2100,7 +2100,7 @@ impl App {
             return;
         }
         // BACK_PREVIEW only once the Preview is open; otherwise `why` alone, beside the reason
-        // `preview_version` already gave (RL-1).
+        // `preview_version` already gave.
         let text = if self.preview_version(hive, Some(before)) { format!("{why} {BACK_PREVIEW}") } else { why.to_string() };
         self.toast(&text, ToastKind::Error, None);
     }
@@ -2113,7 +2113,7 @@ impl App {
             return false;
         }
         self.open_editor(hive);
-        // That hive's editor, or nothing (it could not be read): never the other hive's (RPS-6).
+        // That hive's editor, or nothing (it could not be read): never the other hive's.
         if !self.st.borrow().editor.as_ref().is_some_and(|e| e.hive == hive) {
             return false;
         }
@@ -2783,7 +2783,7 @@ impl App {
                     Some(FactState::NotLooked) => "relative".into(),
                     Some(FactState::Folder) => "folder".into(),
                 };
-                // R-PATH-3: a hidden character no Apply writes, named and shown escaped.
+                // A hidden character no Apply writes, named and shown escaped.
                 let bad = helper::bad_chars_named(typed);
                 let (state, what) = if bad.is_empty() { (state, what) } else { (health::DANGER, format!("holds a hidden character ({}): Clean or Remove it", bad.join(", "))) };
                 let exp_s = if exp != *typed { format!("{} · ", middle(&shown(&exp, 2000), 70)) } else { String::new() };
@@ -3328,7 +3328,7 @@ pub struct ApplyJob {
     pub expected: Option<env::Value>,
     pub new: W,
     /// The type `new` is written as: REG_EXPAND_SZ; an Undo's is the type before
-    /// (`Kind::restored`, FED1). For Machine PATH the helper takes it from its own record; this
+    /// (`Kind::restored`). For Machine PATH the helper takes it from its own record; this
     /// one is what the journal says.
     pub kind: Kind,
     pub undoes: Option<u64>,
@@ -3339,10 +3339,10 @@ pub struct ApplyJob {
     pub note: String,
 }
 
-/// Why a PATH value VibePath shows only in part can't be changed here, with what to do instead
-/// (FED2, RVD5): another registry type (shown up to its first NUL), or text hidden after its first
+/// Why a PATH value VibePath shows only in part can't be changed here, with what to do instead:
+/// another registry type (shown up to its first NUL), or text hidden after its first
 /// NUL (`hidden`). The Preview says it with Apply off; `apply_job` refuses with it. The way back
-/// is what reads PATH again from where the words are shown (review RVD3-4): opening the Preview
+/// is what reads PATH again from where the words are shown: opening the Preview
 /// again from the editor, or Undo again on the History tab (`undo`). VibePath-cli.exe's plan,
 /// apply and undo refuse by this same rule (its code `partial_value`; the words are the window's).
 pub fn partial_value(hive: Hive, kind: Kind, hidden: bool, undo: bool) -> Option<String> {
@@ -3368,12 +3368,12 @@ enum Followed {
     OverEdits,
 }
 
-/// An open editor after a PATH read (review RVD2-3), so its "can't be changed here" is never a
+/// An open editor after a PATH read, so its "can't be changed here" is never a
 /// stale snapshot. With no edit in it, it is reloaded from the read. With edits, while the read
 /// still shows the text it was loaded from, it keeps them and takes the registry type and
 /// whether text hides after that part from the read; when the text differs it is left for
 /// Apply's changed-since check, unless Apply is off for the value it was loaded from (shown only
-/// in part, review RVD3-3: that check never runs then) or an Apply that found PATH changed has
+/// in part: that check never runs then) or an Apply that found PATH changed has
 /// just reloaded it (`editor_unread`): then it is reloaded, and the edits made on the old value
 /// go. A read that failed changes nothing and keeps Apply off after such a reload.
 fn editor_follows(st: &mut State, read: &PathRead) -> Followed {
@@ -3410,7 +3410,7 @@ fn editor_follows(st: &mut State, read: &PathRead) -> Followed {
     Followed::Yes
 }
 
-/// Steps 1-6 of SPEC section 6, on a worker.
+/// Steps 1-6 as numbered below, on a worker.
 pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool) -> Applied {
     let hive = job.hive;
     // User PATH meets the rules the helper holds Machine PATH to (the same validator and words).
@@ -3430,7 +3430,7 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
     if !same {
         return Applied::ChangedSince { hive, now };
     }
-    // FED2: a value that is not one string (another registry type, or text after its first
+    // A value that is not one string (another registry type, or text after its first
     // NUL) reads as its first string only, and a write would replace all of it with that part:
     // nothing is written over it.
     if let env::Read::Value(v) = &now
@@ -3438,7 +3438,7 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
     {
         return Applied::NotDone { hive, why, state: "refused" };
     }
-    // No PATH write without its Undo on disk (SOL-PATH-1): the original copy and the pending
+    // No PATH write without its Undo on disk: the original copy and the pending
     // entry are saved first, or nothing is changed. (A read-only stick's journal is in memory,
     // as announced at start.)
     // 3. The first change on this PC: the original value as a .reg copy, never overwritten.
@@ -3450,7 +3450,7 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
     }
     // 2. The journal entry, pending. The file is read first as before (a garbled one is noted for
     // the window); the id is chosen when the entry is written, under the journal's lock, from the
-    // file as it is then (F17: an entry VibePath-cli.exe added the same millisecond keeps its own
+    // file as it is then (an entry VibePath-cli.exe added the same millisecond keeps its own
     // id), and the entry names this window as its owner while it is pending.
     store.load();
     let id_floor = sys.now_ms();
@@ -3538,7 +3538,7 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
     if let Err(why) = store.save(change(done.clone())) {
         // User PATH: taken back, but only while it still holds what was written (re-checked just
         // before: the registry has no true compare-and-swap); another program's value meanwhile
-        // is never written over (RPS-1).
+        // is never written over.
         let still = |r: &env::Read| if job.delete { matches!(r, env::Read::Missing) } else { matches!(r, env::Read::Value(v) if v.kind == job.kind && v.raw == job.new) };
         if hive == Hive::User && still(&sys.read(hive, "Path")) {
             let back = match &job.expected {
@@ -3556,7 +3556,7 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
                     finish("failed", "journal.json could not be saved: taken back".into());
                     return Applied::NotDone { hive, why: journal_unsaved(&why, "so the change was taken back: User PATH holds its old value again"), state: "failed" };
                 }
-                // Written back, but not read back as such (RPS-2): not known, never "changed".
+                // Written back, but not read back as such: not known, never "changed".
                 finish("unknown", "journal.json could not be saved: taken back; could not be confirmed".into());
                 return Applied::Unknown { hive, why: format!("journal.json could not be saved ({why}), so the change was taken back, but User PATH did not read back as its old value.") };
             }

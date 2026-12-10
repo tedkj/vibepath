@@ -1,8 +1,8 @@
-//! Export .reg (SPEC section 6): a PATH version as a file regedit imports. UTF-16 LE with a
+//! Export .reg: a PATH version as a file regedit imports. UTF-16 LE with a
 //! BOM, `Windows Registry Editor Version 5.00`, the hive's key, and the value: `hex(2):` bytes
 //! for REG_EXPAND_SZ (with its terminating NUL, wrapped the way regedit wraps), a quoted string
 //! for REG_SZ. A REG_SZ holding a control character (a CR or LF above all) goes as `hex(1):`
-//! bytes the same way (IN-VibePath-1): quoted, a line break would end the line in the file, and
+//! bytes the same way: quoted, a line break would end the line in the file, and
 //! a merge of the copy (regedit, elevated) would read what follows it as lines of its own, a
 //! key of HKLM included.
 
@@ -73,7 +73,7 @@ pub fn export(hive: Hive, value: &Value) -> Vec<u8> {
     out
 }
 
-/// A whole export as `export` writes it (RPS-4): the BOM and header, a `"Path"=` line, and the
+/// A whole export as `export` writes it: the BOM and header, a `"Path"=` line, and the
 /// blank line it ends with. A copy cut short anywhere fails this: only the end has two line
 /// breaks in a row after the value.
 pub fn whole(bytes: &[u8]) -> bool {
@@ -84,9 +84,9 @@ pub fn whole(bytes: &[u8]) -> bool {
     bytes.len().is_multiple_of(2) && bytes.starts_with(&head) && bytes.windows(path.len()).any(|w| w == path.as_slice()) && bytes.ends_with(&units("\r\n\r\n"))
 }
 
-/// A copy `export` began and did not finish (RL-2): a start of its header, or the header and no
+/// A copy `export` began and did not finish: a start of its header, or the header and no
 /// blank line after it (an export's only one there is its last line). Or a copy with a NUL text
-/// unit anywhere (RL2-1, RL3-1): no `.reg` text holds U+0000 (a value is read up to its first
+/// unit anywhere: no `.reg` text holds U+0000 (a value is read up to its first
 /// NUL, and UTF-8 text has no NUL byte at all), so it is data a power cut lost, wherever: the
 /// size on disk and not the data (all NULs), the end lost, or the start or a middle lost (pages
 /// flushed out of order). A copy saved again by another tool or edited (UTF-8, LF line breaks, a

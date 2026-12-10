@@ -1,4 +1,4 @@
-//! App Execution Aliases (SPEC section 3): the zero-byte reparse points in
+//! App Execution Aliases: the zero-byte reparse points in
 //! `%LOCALAPPDATA%\Microsoft\WindowsApps` (`IO_REPARSE_TAG_APPEXECLINK`) that start a Store
 //! app's program. The buffer is parsed strictly (every length checked, at most 16 KiB); the
 //! reader opens the link itself, never its target, with no data access.

@@ -1,4 +1,4 @@
-//! The file system as the resolver and the PATH table see it (SPEC sections 2 and 5): each
+//! The file system as the resolver and the PATH table see it: each
 //! candidate checked with `GetFileAttributesExW` on the exact path, a folder on a network share
 //! given 3 s (on its own thread: a dead share takes ~21 s to fail), App Paths read from the
 //! registry, and the facts the PATH table judges an entry by. Only NotFound on the exact path
@@ -67,7 +67,7 @@ fn drive_kind(t: u32, removable_bus: impl FnOnce() -> bool) -> Drive {
 
 /// The form a path is asked for in. Up to 259 units, the path as it is. A longer one fails as
 /// "not there" (error 3 or 206) in an app that is not long-path aware, which VibePath is not, so
-/// Tidy would call a working entry dead (FS28, X15WFS-10). It is asked for as a `\\?\` path
+/// Tidy would call a working entry dead. It is asked for as a `\\?\` path
 /// instead (`\\?\UNC\` for a share), after `GetFullPathNameW` has done what that form skips
 /// (slashes, `.` and `..`, trailing dots and spaces). A path already in `\\?\` or `\\.\` form,
 /// or one that does not resolve to a drive or share path, is left as it is.

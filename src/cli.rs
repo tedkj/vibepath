@@ -1,4 +1,4 @@
-//! The command line (the family rule, VibeTemplate; SPEC section 10): `VibePath.exe [<command>]`.
+//! The command line (the family rule, VibeTemplate): `VibePath.exe [<command>]`.
 //! One command name opens the Command tab with it resolved (a file dropped on the exe is a full
 //! path, so it is that command; several dropped files: the first, and a toast for the rest,
 //! launch.rs); the elevated relaunch from helper.rs
@@ -28,9 +28,9 @@ pub enum Start {
 }
 
 /// An option, not a command: it starts with `-`, or what the Command field keeps of it
-/// (`input::command`: trimmed, the first word, unquoted) does (RA-4: `" -x"` and `"\"-x\""` are
+/// (`input::command`: trimmed, the first word, unquoted) does (`" -x"` and `"\"-x\""` are
 /// `-x` in the field). No command on PATH is named like one; a real `-x.exe` is still reached as
-/// `.\-x.exe` or a full path, or typed into the field (DECISIONS "The command line").
+/// `.\-x.exe` or a full path, or typed into the field.
 fn option(a: &OsStr) -> bool {
     let kept = crate::input::command(&crate::wide::of_os(a)).command;
     a.as_encoded_bytes().first() == Some(&b'-') || kept.is_some_and(|c| c.units().first() == Some(&(b'-' as u16)))

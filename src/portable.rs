@@ -1,4 +1,4 @@
-//! Portable mode, for the field kit's USB stick (SPEC section 8). Decided at start, before any
+//! Portable mode, for the field kit's USB stick. Decided at start, before any
 //! prefs are read: VibePath is portable when a file named `portable` (exactly, any case, no
 //! extension; a folder does not count) sits next to the exe, or the exe's volume is removable
 //! (`GetDriveTypeW` DRIVE_REMOVABLE, or its disk reports a USB, SD or MMC bus through

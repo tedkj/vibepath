@@ -1,4 +1,4 @@
-//! Machine PATH, in a short-lived elevated helper (SPEC section 7; the VibeLink and VibePrint
+//! Machine PATH, in a short-lived elevated helper (the VibeLink and VibePrint
 //! pattern). The app never runs elevated for this, not even when it was started elevated (one
 //! code path). It creates a named pipe first (`\\.\pipe\vibepath-<128-bit random hex>`, one
 //! instance, first instance only, remote clients rejected, a DACL for the current user's SID
@@ -504,7 +504,7 @@ pub fn work(m: &dyn MachinePath, recs: &dyn Records, r: &Request) -> Answer {
         return Answer::Refused(why, now());
     }
     // Written as REG_EXPAND_SZ; an Undo writes the value back as the type its own record says
-    // it had, when that was REG_SZ (FED1). The type is never the app's to choose.
+    // it had, when that was REG_SZ. The type is never the app's to choose.
     let mut kind = Kind::ExpandSz;
     if let Some(id) = &r.undo {
         match recs.get(id) {
@@ -711,7 +711,7 @@ mod sys {
         }
     }
 
-    /// The path the helper is started from: this exe's final path (VibeLink R-LINK-1: the
+    /// The path the helper is started from: this exe's final path (as in VibeLink: the
     /// elevated session has its own drive letters).
     pub fn launch_path() -> Option<Vec<u16>> {
         own_exe().map(|p| launch_path_of(&p))

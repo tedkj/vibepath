@@ -74,7 +74,7 @@ Function RestartIfAsked
   ${EndIf}
 FunctionEnd
 
-; Only a folder inside the user's own profile, $PROFILE or $LOCALAPPDATA (review X15SIG-1): a
+; Only a folder inside the user's own profile, $PROFILE or $LOCALAPPDATA: a
 ; folder made anywhere else, say C:\Tools\${NAME}, inherits the drive's "Authenticated Users:
 ; Modify", so another account on the PC could swap the exe. No ".." anywhere, so a path that
 ; starts in the profile can't climb out of it. $R8 is 1 when $INSTDIR is fine, else 0.
@@ -403,7 +403,7 @@ Var Lost
 ; Settings (%APPDATA%\com.tedkj.vibepath) and local state (%LOCALAPPDATA%\com.tedkj.vibepath)
 ; stay: a reinstall finds them where they were. An install on a removable disk runs portable
 ; (portable.rs, the documented rule), so its settings are in ${NAME}-data beside the exe: they
-; stay too, and the uninstaller says where (FED4).
+; stay too, and the uninstaller says where.
 Section "Uninstall"
   ; The check is the act: each exe and old copy is held (nothing can start it from then on) and
   ; marked for deletion; only when all six are held and marked are the handles closed, which

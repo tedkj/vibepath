@@ -42,7 +42,7 @@ pub trait System: Send + Sync {
     fn write_user_path(&self, raw: &[u16], kind: env::Kind) -> Result<(), u32>;
     /// Remove User PATH (Undo of a change that made it).
     fn delete_user_path(&self) -> Result<(), u32>;
-    /// Whether a hive's Path holds text after its first NUL, which `read` leaves out (FED2).
+    /// Whether a hive's Path holds text after its first NUL, which `read` leaves out.
     fn path_holds_more(&self, hive: Hive) -> bool;
     /// Machine PATH through the elevated helper (blocks while the UAC prompt is up).
     fn machine_path_set(&self, r: &Request, hwnd: isize, stop: &AtomicBool) -> Outcome;
@@ -154,9 +154,9 @@ impl System for Real {
     }
 }
 
-/// The original .reg copy (RPS-4): Ok(false) when one is there already (left as it is). Only one
+/// The original .reg copy: Ok(false) when one is there already (left as it is). Only one
 /// cut short (`regfile::cut_short`: empty or unfinished, a crash before this was done by a
-/// rename, or a NUL unit anywhere: data a power cut lost) is kept aside as `<name>.broken` (`.broken-2`… when taken: never over one, RL-2) and
+/// rename, or a NUL unit anywhere: data a power cut lost) is kept aside as `<name>.broken` (`.broken-2`… when taken: never over one) and
 /// written anew; one saved again or edited elsewhere stays. The copy is written to a temp file,
 /// flushed, and only then takes its name, write-through and never over a file that is there,
 /// so the name only ever holds a whole copy.

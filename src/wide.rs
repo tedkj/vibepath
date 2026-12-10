@@ -1,6 +1,6 @@
 //! UTF-16 text as Windows hands it over. PATH entries, file names and the command typed are kept
-//! as their exact units (a lone surrogate included: never through a lossy string, VibeRename
-//! RR-7); only what is shown goes through `lossy` and `text::clean`.
+//! as their exact units (a lone surrogate included: never through a lossy string, as in
+//! VibeRename); only what is shown goes through `lossy` and `text::clean`.
 
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -130,7 +130,7 @@ pub fn split_semi(v: &[u16]) -> Vec<W> {
 }
 
 /// A total order for sorting names shown to the user: ASCII-uppercased units, then the units
-/// themselves (never a locale compare: VibeRename RR-1).
+/// themselves (never a locale compare, as in VibeRename).
 pub fn sort_key(units: &[u16]) -> (Vec<u16>, Vec<u16>) {
     (units.iter().map(|&u| upper_ascii(u)).collect(), units.to_vec())
 }

@@ -1,4 +1,4 @@
-//! Every file a command could mean, in the order each shell looks (SPEC section 2), over a file
+//! Every file a command could mean, in the order each shell looks, over a file
 //! system and a registry behind a trait: pure, so every order is tested on a fake one. The
 //! orders were measured on Windows 11 26200:
 //!
@@ -149,7 +149,7 @@ pub trait Lookup {
     fn app_paths(&self, name: &[u16]) -> Vec<AppPath>;
 }
 
-/// Where a context's PATH and folders come from (SPEC section 1).
+/// Where a context's PATH and folders come from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// The PATH entries in order (empty ones skipped), as the environment has them.
@@ -391,7 +391,7 @@ impl Search<'_> {
 
     /// PATH as `shell` reads it. cmd reads the value its own way (`cmd_path`); PowerShell drops
     /// each entry's leading white space; programs and the Run box take each entry as it is
-    /// (measured, DECISIONS "PATH entries as each shell reads them").
+    /// (measured).
     fn path(&mut self, shell: Shell, ctx: &Context, name: &[u16], notes: &mut Vec<String>) {
         let source_of = |i: usize| ctx.labels.get(i).map(|l| l.source.clone()).unwrap_or_else(|| format!("PATH #{}", i + 1));
         if shell == Shell::Cmd {
@@ -468,7 +468,7 @@ pub struct CmdPath {
     pub stop: Option<usize>,
 }
 
-/// PATH as cmd reads it (measured, cmd.exe of Windows 11 26200, DECISIONS): white space
+/// PATH as cmd reads it (measured, cmd.exe of Windows 11 26200): white space
 /// (`cmd_space`) skipped at the start of the value only; an entry runs to the next `;` outside
 /// quotes (a `;` between quotes is part of it, an unmatched quote runs to the end); every quote
 /// is removed; runs of `;` between entries are skipped; an entry that is empty after that (the

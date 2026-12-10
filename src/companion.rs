@@ -1,25 +1,25 @@
 //! The command line, for scripts and AI agents: `VibePath-cli.exe <command> [arguments]` (contract
 //! 2, the same in every VibeWare app), a console program beside the window's exe
 //! (src/bin/vibepath-cli.rs hands over here). The window's own argument parser is `cli.rs`; this
-//! module is the companion's (family rule F5). Exactly one JSON document on stdout and an exit
+//! module is the companion's. Exactly one JSON document on stdout and an exit
 //! code; no window, dialog, tray, elevation, release-list check or prefs write, and no network.
 //!
 //! The reads of the PATH doctor, through the window's own engine: `which` is the Command tab
 //! (`controller::resolve_job`: every shell's search order, PATHEXT, App Paths, the shells' own
 //! commands, App Execution Aliases), `path` the PATH tab (`path_read_job`, `facts_job`,
 //! `health::judge`), `stale` the Running apps tab (`procs_job`, `stale::restart_lines`), `history`
-//! the History tab read straight from `journal.json` (read only, F16), and `broadcast` the
-//! window's Broadcast (`WM_SETTINGCHANGE`, one step that loses nothing, F23, behind a cool-down).
-//! And the writer (F19-F23): `plan` (the window's editor and Preview), `apply <plan id>` (its
+//! the History tab read straight from `journal.json` (read only), and `broadcast` the
+//! window's Broadcast (`WM_SETTINGCHANGE`, one step that loses nothing, behind a cool-down).
+//! And the writer: `plan` (the window's editor and Preview), `apply <plan id>` (its
 //! Apply), `undo <id>` (its Undo), `export <id>` (History's Export .reg...): see "changing User
 //! PATH" below. Machine PATH needs administrator rights: from a shell ALREADY elevated it is
-//! changed by the helper's own job run in this process (`Services::machine`, LOOSEN Q5, the
+//! changed by the helper's own job run in this process (`Services::machine`, the
 //! owner's direction of 2026-11-25); otherwise `plan machine` only shows the change.
 //!
 //! What it must never do, and how it cannot:
-//! - Run what it resolves (F15): resolution is computed from the registry and the file system;
+//! - Run what it resolves: resolution is computed from the registry and the file system;
 //!   this file and its exe start no program at all (tests/pe.rs pins the imports).
-//! - Contact another machine (F13): every folder is placed before anything is looked up in it
+//! - Contact another machine: every folder is placed before anything is looked up in it
 //!   (`Judge`, then `place`: the family's one walk, `cli_guard::walk`, junctions judged by their
 //!   targets): a share, a drive letter whose device is not one of this PC's disks (a mapped
 //!   network drive, Windows' own table read locally, `QueryDosDeviceW`), a device path, or a folder
@@ -35,14 +35,14 @@
 //!   `machine_path_set` is answered with a refusal here). Added folders are judged by the rules
 //!   that protect against what nobody chose (`judge_folder`: on this PC, no symbolic link, the
 //!   very folder walked); what the window adds without a word is told (notes).
-//! - Read secrets out of another process (F9): another process is read only when it runs as this
+//! - Read secrets out of another process: another process is read only when it runs as this
 //!   account at the same or a lower integrity level (`may_read`), and every environment is cut to
 //!   its PATH facts (`path_facts`: PATH, PATHEXT, whether NoDefaultCurrentDirectoryInExePath is
 //!   set) before anything of the engine sees it.
 //!
 //! PATH entries are the caller's own data, so the User PATH, the caller's own profile folder and
 //! this process's own environment are exact; other accounts' profile folder names in Machine PATH,
-//! other processes' paths and the journal are masked without `--private` (F10).
+//! other processes' paths and the journal are masked without `--private`.
 //!
 //! The family's shared plumbing does the rest (`cli_core`: the command table below is what the
 //! parser takes and what `help` says, the envelope, `--out` checked before any work, the panic
@@ -509,7 +509,7 @@ pub static APP: core::App = core::App {
     ..core::App::EMPTY
 };
 
-// ---------- where a path is (F13: nothing off this PC is looked at) ----------
+// ---------- where a path is (nothing off this PC is looked at) ----------
 
 /// The walk's verdict on one checked path (`place`, the guard's walk; the tests' made-up file
 /// system): Ok, or the word why it is not looked at.
@@ -640,7 +640,7 @@ fn verbatim_units(c: &Checked) -> W {
     wide::of_os(c.as_path().as_os_str())
 }
 
-// ---------- who may be read (F9, F26) ----------
+// ---------- who may be read ----------
 
 /// Whether another process may be read: it runs as this same account (its token's user) at the
 /// same or a lower integrity level. Asked with query rights only (the process, then its token);
@@ -717,7 +717,7 @@ fn token_facts(t: windows_sys::Win32::Foundation::HANDLE) -> Option<(Vec<u8>, u3
 
 /// An environment cut to what PATH resolution needs: PATH, PATHEXT, and whether
 /// NoDefaultCurrentDirectoryInExePath is set (its value is never kept). Nothing else of any
-/// environment reaches the engine's jobs or an answer (F9).
+/// environment reaches the engine's jobs or an answer.
 pub fn path_facts(e: Env) -> Env {
     let keep = |k: &W| ["PATH", "PATHEXT"].iter().any(|n| wide::eq_ic(k, &w(n)));
     let flag = e.vars.iter().any(|(k, _)| wide::eq_ic(k, &w("NoDefaultCurrentDirectoryInExePath")));
@@ -821,7 +821,7 @@ impl ThisPc {
     }
 }
 
-/// Which User PATH the command line reads and changes (PATHW-N-2), the same for every command of
+/// Which User PATH the command line reads and changes, the same for every command of
 /// one run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
@@ -1318,7 +1318,7 @@ pub fn file_details(path: &[u16], from: &[u16], judge: &Judge) -> FileFacts {
     {
         (f.file_version, f.product, f.company) = (v.file_version, v.product, v.company);
     }
-    // The signature is checked through the guard's own handle (D-Path-1): shared for reading,
+    // The signature is checked through the guard's own handle: shared for reading,
     // writing and deleting, so the person can still delete or rename the file meanwhile, and
     // never a second open by name. Whether it is still the same file, unwritten, under that name
     // is asked afterwards (`unchanged`); if not, the verdict speaks for nothing there now.
@@ -1418,7 +1418,7 @@ pub struct Services {
     pub list: Box<ListFn>,
     /// Which User PATH this run reads and changes (`route`).
     pub route: Route,
-    /// Machine PATH's change from a shell the person ALREADY elevated (LOOSEN Q5): the window's
+    /// Machine PATH's change from a shell the person ALREADY elevated: the window's
     /// admin helper's own job, run in this process (`machine_job`: `helper::work` on the real
     /// Machine PATH with the helper's admin-only undo records). Never a second process, a pipe or
     /// a prompt; used only when `elevated` says so. None in a dev-hooks build (a live check never
@@ -1428,7 +1428,7 @@ pub struct Services {
 
 /// Machine PATH as an elevated companion reaches it (`Services::machine`): the helper's own job,
 /// the helper's own undo records (read), and the binding of Machine PATH plans in the same
-/// admin-only store (PATHP-N-1: written by an elevated `plan`, taken by an elevated `apply`).
+/// admin-only store (written by an elevated `plan`, taken by an elevated `apply`).
 pub trait MachineRoute {
     /// The helper's job on Machine PATH (`helper::work`), one change.
     fn change(&self, r: &crate::helper::Request) -> crate::helper::Answer;
@@ -1861,7 +1861,7 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
     }
 }
 
-// ---------- showing paths: exact, and other accounts' profile folders masked (F10) ----------
+// ---------- showing paths: exact, and other accounts' profile folders masked ----------
 
 /// How paths are shown in one answer: other accounts' profile folders (whose names are masked
 /// where a path starts with them), whether `--private` lifts that mask, and how a variable in a
@@ -1905,7 +1905,7 @@ impl<'a> Shown<'a> {
         (text, lossy, cut)
     }
 
-    /// Each entry of a text (between `;`) masked by POSITION (PATH-N-10): when the entry, its
+    /// Each entry of a text (between `;`) masked by POSITION: when the entry, its
     /// quotes and spaces set aside, its variables expanded, `/` read as `\` and a `\\?\` prefix
     /// set aside, starts with another real account's profile folder, that folder's name is shown
     /// as `•••` where it stands in the text as written (the quotes kept): `"C:\Users\x\q"`,
@@ -2417,7 +2417,7 @@ fn which(l: &Which, s: &Services) -> Result<J, Failure> {
             (Ctx::Process { pid, start: p.start, name: p.name.clone(), image }, cwd, state)
         }
     };
-    // A typed path goes through the path rule before anything looks at it (F13).
+    // A typed path goes through the path rule before anything looks at it.
     if let crate::input::Command::Path(typed) = &l.command
         && let Err(r) = guard::check_path(&wide::path(typed), &cwd.as_ref().map(|c| wide::path(c)).unwrap_or_default(), s)
     {
@@ -2906,7 +2906,7 @@ fn journal_value(v: Option<&crate::journal::Value>, exact: bool, sh: &Shown) -> 
 
 /// `history`: journal.json read only (the path rule, the capped reader, a parse that changes
 /// nothing), this PC's and account's entries newest first. A file that cannot be read as a
-/// journal is said to be so (`usable: false`), never set aside or repaired (F16).
+/// journal is said to be so (`usable: false`), never set aside or repaired.
 fn history_cmd(values: bool, private: bool, call: &Call, s: &Services) -> J {
     let reader = s.reader();
     let expand = |r: &[u16]| s.pc.expand(r);
@@ -3039,7 +3039,7 @@ fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'sta
 }
 
 /// The folder of the command line's own state (broadcast's stamp): `companion` in VibePath's own
-/// data folder, held through the guard's own-folder walk (C-Path-1): from the drive down, a
+/// data folder, held through the guard's own-folder walk: from the drive down, a
 /// junction above the data folder judged by its target, no link of any kind from the data folder
 /// down, the missing folders made one at a time by the handle of the one above, and the last one
 /// held so it cannot be swapped while the stamp is read and written.
@@ -3054,7 +3054,7 @@ fn stamp_folder(s: &Services) -> Result<guard::OwnFolder, Failure> {
 }
 
 /// `broadcast`: the cool-down first (a stamp, read and written under a lock held for the whole
-/// step, all by the held folder's handle: C-Path-2, C-Path-3), then `WM_SETTINGCHANGE`
+/// step, all by the held folder's handle), then `WM_SETTINGCHANGE`
 /// "Environment" to every window, timed and bounded, then whether Explorer took the new PATH
 /// (asked 2 s later).
 /// What one paced send of the message came to (`send_paced`).
@@ -3072,7 +3072,7 @@ enum Sent {
 }
 
 /// The message that the environment changed, held to the cool-down: a stamp, read and written
-/// under a lock held for the whole step, all by the held folder's handle (C-Path-2, C-Path-3),
+/// under a lock held for the whole step, all by the held folder's handle,
 /// then `WM_SETTINGCHANGE` "Environment" to every window, timed and bounded, then whether
 /// Explorer took the new PATH (asked 2 s later). broadcast, apply and undo all send through here,
 /// so they share the one cool-down.
@@ -3177,7 +3177,7 @@ fn broadcast_cmd(s: &Services) -> Outcome<J> {
     }
 }
 
-/// The message after a change apply or undo made, always (LOOSEN row 8: the window's `apply_job`
+/// The message after a change apply or undo made, always (the window's `apply_job`
 /// sends it after every Apply and Undo): not held to broadcast's cool-down, but it writes the
 /// stamp and takes the lock as broadcast does (`busy` when a broadcast is going out right then).
 /// Never a reason to call the change not made.
@@ -3193,13 +3193,13 @@ fn broadcast_after(s: &Services) -> J {
     }
 }
 
-// ---------- changing User PATH: plan, apply, undo (F19-F23) ----------
+// ---------- changing User PATH: plan, apply, undo ----------
 //
 // The window's editor, Preview, Apply and Undo for User PATH, as three steps an agent can take:
 // `plan` works the change out on the value as it is (the window's `Editor`: add, remove, move,
-// Clean, Tidy; Restore this version) and judges it (the window's `helper::check_value` and FED2
+// Clean, Tidy; Restore this version) and judges it (the window's `helper::check_value` and `partial_value`
 // rule, `health::judge` before and after, and, beyond the window, the rules for a folder added to
-// a search path: F21), then saves it under an id in VibePath's own data folder. `apply <id>`
+// a search path), then saves it under an id in VibePath's own data folder. `apply <id>`
 // trusts nothing in the plan file but what it asked for: it reads User PATH again (byte for byte
 // the value the plan was made from, or `changed`), works the same change out again (the same
 // value, or `changed`), judges every folder again (the very folder it judged, or `changed`), then
@@ -3258,7 +3258,7 @@ pub struct Folder {
     /// short (of `ADDED_NOTE_VALUES`), each with Windows' words or the program's name.
     pub notes: Vec<(&'static str, Option<String>)>,
     /// Only SYSTEM, Administrators and TrustedInstaller can change it, a folder above it, or a
-    /// junction on the way to it (PATHP-N-5: what Machine PATH requires, `machine_unsafe`).
+    /// junction on the way to it (what Machine PATH requires, `machine_unsafe`).
     pub machine_safe: bool,
 }
 
@@ -3492,12 +3492,12 @@ fn step_rights(p: &[u16], on_it: bool, junction: bool) -> u32 {
 /// folder holds, or swap it: the folder itself (`BAD_ON_FOLDER`), every folder above it as it
 /// really is and as it was named (`BAD_ABOVE`, a drive's root `BAD_ON_ROOT`, a junction on the
 /// way `BAD_ON_JUNCTION` too), each opened as itself and judged by its own owner and DACL, the
-/// folder itself proved to be the one walked (`target`). Every step is looked at (PATHP-N-2): what
+/// folder itself proved to be the one walked (`target`). Every step is looked at: what
 /// each says is collected as notes (the first of each kind), and the target's identity proof
 /// always runs. Err only when the folder is not the one walked (`changed`), or cannot be opened to
 /// prove it (`unknown_folder`, Windows' words).
 fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16])>, strict: bool) -> Result<Vec<Note>, (&'static str, Option<String>)> {
-    // `strict` (PATHP-N-5, Machine PATH): this account counts as anyone else too, so only SYSTEM,
+    // `strict` (Machine PATH): this account counts as anyone else too, so only SYSTEM,
     // Administrators and TrustedInstaller may own or change the folder, a folder above it or a
     // junction on the way (NO_ONE is the Null SID: no ACE and no owner is ever it).
     let me = if strict { NO_ONE.to_string() } else { env::sys::user_sid() };
@@ -3550,7 +3550,7 @@ fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16]
 }
 
 /// Whether the walked path `real` is on a fixed disk of this PC: its root (`\\?\C:\`, or a volume
-/// mounted in a folder by its own root, `\\?\Volume{guid}\`, PATHW-N-4: judged by its drive type
+/// mounted in a folder by its own root, `\\?\Volume{guid}\`: judged by its drive type
 /// as a drive letter is, since 2026-11-30) is DRIVE_FIXED by `GetDriveTypeW` (DRIVE_REMOVABLE:
 /// `removable_drive`), and its disk is not on a USB, SD or MMC bus (`portable::on_removable`,
 /// which takes either root). Anything else, a root of neither form included, is
@@ -3615,7 +3615,7 @@ pub fn judge_folder(c: &Checked) -> Folder {
         }
         Err((why, detail)) => return refused(why, detail),
     }
-    // PATHP-N-5: whether no account but SYSTEM, Administrators and TrustedInstaller can change it
+    // Whether no account but SYSTEM, Administrators and TrustedInstaller can change it
     // or re-point the way to it (what Machine PATH needs: `machine_unsafe`).
     let machine_safe = matches!(others_cannot_swap(&verbatim_units(c), &real, id, true), Ok(n) if n.is_empty());
     let files = match guard::list_at(held, LIST_CAP) {
@@ -3674,7 +3674,7 @@ fn open_for_security(folder: &guard::Held, name: &OsStr) -> Result<std::fs::File
     })
 }
 
-/// What is inside a folder to be added to PATH (PATHW-N-3), told, never refused (the parity
+/// What is inside a folder to be added to PATH, told, never refused (the parity
 /// round, 2026-11-25): links in it (a file or a folder that leads elsewhere: what runs from there
 /// can be re-pointed by whoever owns the link; their names, the first 10), more than
 /// `PROGRAMS_MAX` program files (then none is judged one by one), and each program, opened as
@@ -4355,7 +4355,7 @@ fn judge_entry(s: &Services, judge: &Judge, path: &[u16], typed: &[u16], windows
     (Ok(()), hits, (!details.is_empty()).then(|| details.join("; ")), saved, notes.into_iter().map(|(code, _)| code).collect())
 }
 
-/// What makes two findings the same one, before and after a change (PATHW-N-5): its code (its
+/// What makes two findings the same one, before and after a change: its code (its
 /// text only when it has none) and where it is: the entry (by its expansion, as VibePath compares
 /// entries: an entry's number moves when another is added) or, for a value as a whole, the hive it
 /// names. Never the numbers a sentence carries (a PATH made shorter but still too long is the same
@@ -4418,7 +4418,7 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
     let expand_as = |kind: env::Kind, t: &[u16]| if kind == env::Kind::ExpandSz { s.pc.expand(t) } else { t.to_vec() };
     // Facts of every entry of both hives and of the planned value, read once through the judge.
     let sys: Arc<dyn System> = Arc::new(Reader::new(s.pc.clone(), reader.judge.clone(), s.file.clone(), s.may_read.clone()));
-    // Keyed by the folder AND which PATH (PATHP-N-5): who may write a folder is worked out for
+    // Keyed by the folder AND which PATH: who may write a folder is worked out for
     // Machine PATH only (`fsprobe::facts`), so a User PATH read must never stand in for it.
     let facts_cache: Mutex<HashMap<(W, bool), Option<Facts>>> = Mutex::new(HashMap::new());
     let facts = |expanded: &W, machine: bool| -> Option<Facts> {
@@ -4442,7 +4442,7 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
                 return Err(Failure::refused("That change is not a done change of this PATH, so it has no version to go back to.", "not_done").with_value(OsStr::new(&id.to_string())));
             };
             let target = a.to_env();
-            // PATHP-N-1 (b): a Machine PATH version is taken only from a change the helper made
+            // A Machine PATH version is taken only from a change the helper made
             // itself: its admin-only record of that change wrote exactly this value (the journal is
             // in a folder any program of the account can write). Checked where Machine PATH is
             // changed (an elevated shell); a plan that is only shown needs no source.
@@ -4454,7 +4454,7 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
             }
             let list: Vec<W> = if target.raw.is_empty() { Vec::new() } else { wide::split_semi(&target.raw) };
             let items: Vec<Item> = list.iter().enumerate().map(|(i, t)| Item { id: i, orig: None, text: t.clone() }).collect();
-            // The value it writes keeps the PATH's type as it is now (PATHW-N-7). The entries it
+            // The value it writes keeps the PATH's type as it is now. The entries it
             // puts back are rows, not judged for User PATH (the person's own record, as the
             // window's Restore); for Machine PATH every one is judged by `machine_unsafe` below.
             let kind = kind_now.map(|k| k.restored()).unwrap_or(env::Kind::ExpandSz);
@@ -4515,7 +4515,7 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
         }
         rows.push(RowOut { to: if d.action == "restore" { None } else { to_of(d.item) }, verdict, shadows, detail, folder, wins: Vec::new(), notes, draft: d });
     }
-    // PATHP-N-1 (c): what a Machine PATH change adds or puts back is judged for every account's
+    // What a Machine PATH change adds or puts back is judged for every account's
     // and service's sake, whatever brought it (add, restore).
     if hive == Hive::Machine {
         let bad = machine_unsafe(s, &judge, &entries, kind_now.unwrap_or(kind_after), &after);
@@ -4529,7 +4529,7 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
     if rows.iter().any(|r| r.verdict.is_err()) {
         why.push("not_allowed");
     }
-    // Which folder each program name runs from, before and after (PATHW-N-8): told per row, never a
+    // Which folder each program name runs from, before and after: told per row, never a
     // refusal.
     if rows.iter().any(|r| matches!(r.draft.action, "add" | "move" | "remove" | "tidy")) {
         let merged = |mine: &Read| -> Vec<W> {
@@ -4611,14 +4611,14 @@ impl crate::helper::MachinePath for PlannedMachine<'_> {
     }
 }
 
-/// Whether Machine PATH is changed here: the shell is already elevated (LOOSEN Q5: the companion
+/// Whether Machine PATH is changed here: the shell is already elevated (the companion
 /// never raises itself) and this build has the helper's job to run in this process (a shipped
 /// build; a dev-hooks build and the tests without one never write Machine PATH).
 fn machine_here(s: &Services) -> bool {
     s.elevated == Some(true) && s.machine.is_some()
 }
 
-/// PATHP-N-1 (c): the entries a Machine PATH change would add or put back (the new value's entries
+/// The entries a Machine PATH change would add or put back (the new value's entries
 /// the value now does not have: an add, a restore, the undo of a remove), each judged for what
 /// protects every account and every service that searches Machine PATH: written out in full, on
 /// this PC's own fixed disks, not a share, a device path or a removable drive, not behind a
@@ -4631,7 +4631,7 @@ fn machine_unsafe(s: &Services, judge: &Judge, old: &[W], old_kind: env::Kind, n
         .into_iter()
         .filter(|d| {
             let exp = expand_as(new.kind, &d.entry);
-            // PATHP-N-5: and only SYSTEM, Administrators and TrustedInstaller can change it, a
+            // And only SYSTEM, Administrators and TrustedInstaller can change it, a
             // folder above it, or a junction on the way (`Folder::machine_safe`).
             let safe = !exp.contains(&wide::PERCENT) && folder_text(&exp).is_none() && judge.check_full(&exp).is_ok_and(|c| {
                 let f = (s.folder)(&c);
@@ -4690,7 +4690,7 @@ fn plan_cmd(hive: Hive, edits: &Edits, private: bool, s: &Services) -> Result<J,
             let body = serde_json::to_vec_pretty(&file).map_err(|_| Failure::new("io", "The plan could not be saved, so nothing was changed."))?;
             match plans.write(&format!("{candidate}.json"), &body, false) {
                 Ok(()) => {
-                    // PATHP-N-1: a Machine PATH plan is bound in the helper's admin-only store (its
+                    // A Machine PATH plan is bound in the helper's admin-only store (its
                     // id, the SHA-256 of these exact bytes, the time): an elevated apply takes only
                     // a Machine PATH plan whose file is exactly the one bound, so no program of the
                     // account can write one (nor turn a User PATH plan into one).
@@ -5165,7 +5165,7 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         }
         // A plan is applied once: its mark, or its entry in the journal (a command killed between
         // the two leaves the entry, whose note names the plan), says it was. A done entry: applied;
-        // any other (an apply that did not change User PATH): spent (PATHW-N-6).
+        // any other (an apply that did not change User PATH): spent.
         let base = format!("{NOTE} plan {id}");
         let ours = |e: &crate::journal::Entry| e.note.strip_prefix(&base).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ') || rest.starts_with(';'));
         let marked = match plans.read_capped(&format!("{id}.applied"), 4096) {
@@ -5194,7 +5194,7 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         }
         let note = format!("{base}{} ({})", plan.edits.restore.map(|r| format!(" restore {r}")).unwrap_or_default(), s.route.name);
         let (_dir, _change_lock) = change_lock(s)?;
-        // PATHP-N-1: a Machine PATH plan is applied only when its file is exactly the one the
+        // A Machine PATH plan is applied only when its file is exactly the one the
         // elevated plan bound in the helper's admin-only store (taken: used once). A User PATH
         // plan has no binding, so it can never become a Machine PATH apply.
         if hive == Hive::Machine {
@@ -5241,7 +5241,7 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         }
         let change = crate::editor::summary(&wk.diff);
         // A restore is a new change, as the window's Restore this version is (`undoes` stays for
-        // an Undo; the restored entry's id is in the note: PATHW-N-7).
+        // an Undo; the restored entry's id is in the note).
         let made = make_change(s, &key, Change { hive, record: None, expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), requires_done: None })?;
         Ok(made_doc(s, hive, made, "applied", vec![("plan", J::from(id)), ("hive", J::from(crate::journal::hive_key(hive)))], &change))
     })();
@@ -5338,7 +5338,7 @@ fn undo_cmd(id: u64, s: &Services) -> Outcome<J> {
         // What goes back is put back as the window's Undo puts it (`journal::undo`): the folders it
         // re-adds were the person's PATH before, and the window judges none of them either.
         let new = back.map(|v| env::Value { kind: v.kind.restored(), raw: v.raw });
-        // PATHP-N-1 (c): what going back would put back into Machine PATH is judged for every
+        // What going back would put back into Machine PATH is judged for every
         // account's and service's sake (User PATH: as the window's Undo, unjudged).
         if hive == Hive::Machine
             && let Some(v) = &new

@@ -1,13 +1,13 @@
-//! The journal (SPEC section 6): every PATH change, written "pending" before it is made and
+//! The journal: every PATH change, written "pending" before it is made and
 //! "done" or "failed" after, in `journal.json` beside the app's local state. Per PC by its
 //! MachineGuid and per user by SID (a portable stick's journal holds several). It follows the
 //! state-file rules through `prefs::Store`: an unreadable file is never written over (the
 //! changes wait in memory), a garbled one is kept aside and told: each as
-//! `journal.json.broken-<yyyyMMdd-HHmmss>`, never over an older one (`open`, RL2-4).
+//! `journal.json.broken-<yyyyMMdd-HHmmss>`, never over an older one (`open`).
 //!
 //! Undo writes an entry's old value back only while the value is still what the entry wrote.
 //!
-//! The window and VibePath-cli.exe may both write the file (F17): the store takes the journal's
+//! The window and VibePath-cli.exe may both write the file: the store takes the journal's
 //! lock across processes around every write (`open`: a `locked` store), a new entry's id is chosen
 //! under it from the file as it is then (`add`, `add_new`), and a pending entry names the program
 //! making its change (`owner`), so nobody else settles it while that program runs.
@@ -79,7 +79,7 @@ pub struct Entry {
     /// done. An Undo names it; the helper trusts its record, not this file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<String>,
-    /// While pending: the program making the change (pid and start, F26), so nobody else settles
+    /// While pending: the program making the change (pid and start), so nobody else settles
     /// it while that program runs. None once it has an outcome, and in entries from before it was
     /// kept; never written when None, so other entries keep their old shape.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,7 +130,7 @@ impl Journal {
 
     /// A new entry under `key`, its id chosen from the entries there now (`next_id`: past every
     /// id the key has, at least `now_ms`): the id. Called on the file as read under the journal's
-    /// lock (F17), so another program's entry of the same millisecond keeps its own id.
+    /// lock, so another program's entry of the same millisecond keeps its own id.
     pub fn add(&mut self, key: &str, e: Entry, now_ms: u64) -> u64 {
         let id = next_id(&self.of(key), now_ms);
         self.put(key, Entry { id, ..e });
@@ -141,7 +141,7 @@ impl Journal {
     /// (the file as read just now, under the journal's lock) still holds it pending and its writer
     /// is gone (`gone` on its owner; an entry without one was written before owners were kept):
     /// an entry another program is still working on, or one it finished meanwhile, is never
-    /// written over, and one no longer there is not put back (F17). True when replaced. (The
+    /// written over, and one no longer there is not put back. True when replaced. (The
     /// window settles nothing today; a companion's undo or recover of a pending entry will.)
     pub fn settle_orphan(&mut self, key: &str, settled: Entry, gone: &dyn Fn(&Owner) -> bool) -> bool {
         match self.pcs.get_mut(key).and_then(|v| v.iter_mut().find(|x| x.id == settled.id)) {
@@ -167,9 +167,9 @@ pub fn add_new(key: &str, e: Entry, now_ms: u64) -> (crate::prefs::Change<Journa
 pub type Store = crate::prefs::Store<Journal>;
 
 /// The journal's store at `path`: a garbled file is kept as `journal.json.broken-<yyyyMMdd-HHmmss>`
-/// (local time; `-2`, `-3`… in the same second), never over an older copy (RL2-4): each holds
+/// (local time; `-2`, `-3`… in the same second), never over an older copy: each holds
 /// the before-values of the changes it kept. Every write under the journal's lock (`locked`):
-/// VibePath-cli.exe may write the file too (F17).
+/// VibePath-cli.exe may write the file too.
 pub fn open(path: std::path::PathBuf) -> Store {
     Store::new(path).stamped(crate::host::file_stamp_now).locked()
 }

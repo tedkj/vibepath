@@ -1,4 +1,4 @@
-//! Who signed a match, and whether Windows trusts it (SPEC section 3; VibeVerify's
+//! Who signed a match, and whether Windows trusts it (VibeVerify's
 //! authenticode.rs, cut to what VibePath shows): `WinVerifyTrust` with the generic Authenticode
 //! policy, no UI, revocation from the cache only (no network). Windows' own files carry no
 //! signature of their own but are listed in a signed catalog: those are looked up in the

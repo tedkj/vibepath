@@ -1,4 +1,4 @@
-//! The PATH editor (SPEC section 6): one hive's entries as typed, the edits, Tidy, and the diff
+//! The PATH editor: one hive's entries as typed, the edits, Tidy, and the diff
 //! the Preview shows. Pure. Entries stay as typed (`%VARS%` kept); nothing here touches the
 //! registry.
 
@@ -14,7 +14,7 @@ pub struct Editor {
     /// unchanged list writes back the very same text).
     pub entries: Vec<W>,
     /// The value holds text after its first NUL (only the part before is shown): it can't be
-    /// changed here (RVD5). Set by whoever read it (`PathRead::hidden`).
+    /// changed here. Set by whoever read it (`PathRead::hidden`).
     pub hidden: bool,
 }
 

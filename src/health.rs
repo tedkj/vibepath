@@ -1,4 +1,4 @@
-//! PATH health (SPEC section 5): every entry of Machine and User PATH in the order new programs
+//! PATH health: every entry of Machine and User PATH in the order new programs
 //! see them, with what is wrong with each, judged from facts read elsewhere (`fsprobe::Facts`).
 //! Pure: every finding is tested alone and together.
 

@@ -1,4 +1,4 @@
-# The PowerShell tables VibePath reads at build time (SPEC section 10): every alias, function and
+# The PowerShell tables VibePath reads at build time: every alias, function and
 # cmdlet a fresh `-NoProfile` session of PowerShell 7 and of Windows PowerShell 5.1 resolves by
 # name, from PowerShell itself and the modules Windows ships (under $PSHOME and System32's
 # WindowsPowerShell\v1.0\Modules). Modules a user or a program installed elsewhere are left out:

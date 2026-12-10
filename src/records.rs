@@ -26,7 +26,7 @@ const NO_VALUE: u32 = u32::MAX;
 const MAX_UNITS: usize = crate::helper::MAX_VALUE;
 
 /// The records a prune removes, from every record's (time, value name): the oldest past `KEEP`
-/// by their time, never `keep`, the one just written (FED6: with the clock set back, its time
+/// by their time, never `keep`, the one just written (with the clock set back, its time
 /// reads older than the rest, and it went before Machine PATH was even written, leaving a change
 /// the helper made and could not undo).
 pub fn doomed(mut found: Vec<(u64, W)>, keep: &[u16]) -> Vec<W> {
@@ -40,7 +40,7 @@ pub fn doomed(mut found: Vec<(u64, W)>, keep: &[u16]) -> Vec<W> {
 }
 
 /// One change the helper made: Machine PATH was `before` (None: not there) and it wrote `after`
-/// as `wrote` (REG_EXPAND_SZ; REG_SZ only for an Undo of a value that was one, FED1).
+/// as `wrote` (REG_EXPAND_SZ; REG_SZ only for an Undo of a value that was one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     /// Unix milliseconds when it was recorded (the oldest go first).
@@ -78,7 +78,7 @@ fn get_units(b: &[u8], at: usize) -> Option<(W, usize)> {
 }
 
 /// version (u8), time (u64), before type (u32, `NO_VALUE` for none) and units, after units. A
-/// change written as REG_SZ (an Undo, FED1) is version 2: the same, then the type written (u32,
+/// change written as REG_SZ (an Undo) is version 2: the same, then the type written (u32,
 /// 1); every other record keeps version 1 byte for byte (written as REG_EXPAND_SZ).
 pub fn encode(r: &Record) -> Vec<u8> {
     let mut b = vec![if r.wrote == Kind::Sz { VERSION_SZ } else { VERSION }];
@@ -149,7 +149,7 @@ pub fn parse_hex(s: &str) -> Option<Id> {
     Some(id)
 }
 
-// ---------- Machine PATH plans bound by an elevated VibePath-cli.exe `plan` (PATHP-N-1) ----------
+// ---------- Machine PATH plans bound by an elevated VibePath-cli.exe `plan` ----------
 
 /// The name prefix of a plan's binding (`plan-<plan id>`): never a record's name (records are named
 /// by 32 hex digits), so the records' prune leaves bindings alone.
@@ -355,7 +355,7 @@ pub mod sys {
     }
 
     /// A security descriptor's owner and DACL, judged by `admin_only` (the tests feed it
-    /// descriptors made from SDDL: RPS-7).
+    /// descriptors made from SDDL).
     fn judge(psd: PSECURITY_DESCRIPTOR) -> Result<(), String> {
         let mut owner: PSID = std::ptr::null_mut();
         let mut dflt = 0;

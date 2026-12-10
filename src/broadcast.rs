@@ -1,4 +1,4 @@
-//! Telling running programs that the environment changed (SPEC section 6): `WM_SETTINGCHANGE`
+//! Telling running programs that the environment changed: `WM_SETTINGCHANGE`
 //! with "Environment" to every top-level window, each given at most 5 s and skipped when hung.
 //! Explorer re-reads the registry then; most other programs never look. Blocking: on a worker.
 

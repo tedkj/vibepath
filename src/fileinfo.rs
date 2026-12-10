@@ -1,4 +1,4 @@
-//! What a match is (SPEC section 3): its kind, and for a program the architecture from its PE
+//! What a match is: its kind, and for a program the architecture from its PE
 //! header (the first 4 KiB), its version strings, size and time, a Scoop shim's target, a batch
 //! file's first real line. The parsing is pure; `sys` reads, on a worker, never the UI thread.
 
@@ -129,8 +129,8 @@ pub struct Version {
     pub company: String,
 }
 
-/// The `want` bytes VerQueryValueW points at, cut to the part inside the version block `data`
-/// (IN-VibePath-2): the pointer and length come from the file's own resource, so a damaged one
+/// The `want` bytes VerQueryValueW points at, cut to the part inside the version block `data`:
+/// the pointer and length come from the file's own resource, so a damaged one
 /// can name more than the block holds, or a place outside it. Nothing outside it: empty.
 pub fn within(data: &[u8], at: usize, want: usize) -> &[u8] {
     let base = data.as_ptr() as usize;

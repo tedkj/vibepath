@@ -1,5 +1,5 @@
-//! The one way in for a command (SPEC section 1): Enter, Resolve and the command line all go
-//! through `command`. And the one way in for a folder added to PATH (section 6): `folder`.
+//! The one way in for a command: Enter, Resolve and the command line all go
+//! through `command`. And the one way in for a folder added to PATH: `folder`.
 
 use crate::wide::{QUOTE, W, w};
 
@@ -78,7 +78,7 @@ pub fn command(typed: &[u16]) -> Parsed {
     Parsed { command: Some(if is_path { Command::Path(name) } else { Command::Name(name) }), note }
 }
 
-/// Why a folder cannot be added to PATH, or the entry to add (SPEC section 6, Add...): quotes
+/// Why a folder cannot be added to PATH, or the entry to add (Add...): quotes
 /// stripped, a file means its folder (`is_file` asks), a `;` refused (it would split the entry),
 /// control characters refused. Kept as typed otherwise (`%VARS%` stay).
 pub fn folder(typed: &[u16], is_file: &dyn Fn(&[u16]) -> bool) -> Result<W, String> {

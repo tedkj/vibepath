@@ -1,5 +1,5 @@
-//! Can this user, without admin rights, put a file into a folder (SPEC section 5's first
-//! danger)? `AccessCheck` of the folder's security descriptor (its integrity label included)
+//! Can this user, without admin rights, put a file into a folder?
+//! `AccessCheck` of the folder's security descriptor (its integrity label included)
 //! against an identification token of this user without admin rights: its own token when the
 //! app runs unelevated (the filtered token, admin groups deny-only), the linked limited token
 //! when it runs elevated, and a standard user's token made from its own when there is no
@@ -155,7 +155,7 @@ fn granted(dir: &[u16]) -> Result<u32, String> {
 
 /// The rights `token` (an identification token) has on `dir`.
 fn granted_with(dir: &[u16], token: HANDLE) -> Result<u32, String> {
-    // The folder itself, the way FOLLOWED (WINDOW-R1 M1): an entry that is a link is judged by the
+    // The folder itself, the way FOLLOWED: an entry that is a link is judged by the
     // folder it leads to, never by the link's own permissions.
     let mut sd = security_of(dir, false).map_err(crate::fsprobe::reason)?;
     access_with(&mut sd, token)

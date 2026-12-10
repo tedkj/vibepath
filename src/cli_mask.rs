@@ -1,4 +1,4 @@
-//! A command line made safe to show: its SHAPE, never its secrets (family rules F9 and F10, the
+//! A command line made safe to show: its SHAPE, never its secrets (the family's rules for the
 //! companions' `--private`). Default-deny: every value is hidden unless a rule below keeps it.
 //!
 //! SHARED FILE. Its home is VibePort (`src/cli_mask.rs`); every other VibeWare app that shows a
@@ -98,7 +98,7 @@
 //! `ilent`, `ssh-keygen -NoProfile` the passphrase `oProfile`), never after an option whose name
 //! holds a secret part. The rest of the line is never shown.
 //!
-//! Why the public lists cannot leak more (round 6): every text they show is a word of a fixed
+//! Why the public lists cannot leak more: every text they show is a word of a fixed
 //! list in this file, so the output says no more than "one of these words" (the `-x` first letter
 //! the same token showed before is now its whole listed word); a listed word never stands where
 //! the next token is hidden whatever it is. The one change of state: after `[option] -word` (a
@@ -1059,7 +1059,7 @@ enum Before {
     /// property): after such a token, nothing of the next token shows unless that token is safe
     /// by its OWN shape (a `--name`, a path by the path rule, a URL's scheme and host, pair
     /// names, a listed switch word whole, `-u -silent -quiet`): never a `/Letters` word as an
-    /// option, never a `-X` first letter, never a number. A listed word shown here (round 6)
+    /// option, never a `-X` first letter, never a number. A listed word shown here
     /// leaves this state too, without arming the token after it.
     MaybeOption,
 }

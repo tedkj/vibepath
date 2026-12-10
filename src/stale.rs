@@ -1,4 +1,4 @@
-//! Stale PATH (SPEC section 4): a running program's PATH against the one Windows builds now.
+//! Stale PATH: a running program's PATH against the one Windows builds now.
 //! Pure: the compare, the grouping into "Restart these" and their words.
 
 use crate::env;

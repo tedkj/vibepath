@@ -1,4 +1,4 @@
-//! Copy report (SPEC section 10): plain text, every line cleaned (outside text never carries a
+//! Copy report: plain text, every line cleaned (outside text never carries a
 //! control or direction character into another program), the window's caps not applied.
 
 /// One section: its title and its lines.

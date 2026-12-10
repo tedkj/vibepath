@@ -128,7 +128,7 @@ fn run(owner: HWND, save: bool, title: &str, start: Option<&Path>, name: &str) -
 }
 
 /// A folder picker over `owner`; `done` hears the choice (None: cancelled), on the dialog's
-/// thread. No start folder is given: one on a dead share froze the picker (C46).
+/// thread. No start folder is given: one on a dead share froze the picker.
 pub fn pick_folder(owner: Option<isize>, title: &str, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     let title = title.to_string();
     std::thread::spawn(move || done(run(owner.unwrap_or(0) as HWND, false, &title, None, "")));

@@ -1,4 +1,4 @@
-//! Other programs' environments (SPEC section 4), read from their memory without admin rights:
+//! Other programs' environments, read from their memory without admin rights:
 //! `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ`, the PEB, its process parameters, then
 //! the environment block (at most 4 MiB) and the current folder. A 32-bit process on 64-bit
 //! Windows is read through its 32-bit PEB (the one its code changes). Offsets from the published

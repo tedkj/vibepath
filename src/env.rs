@@ -1,4 +1,4 @@
-//! Where PATH comes from (SPEC sections 1 and 5): the registry's raw values, the environment
+//! Where PATH comes from: the registry's raw values, the environment
 //! Windows builds for a new program (`CreateEnvironmentBlock`), this app's own, expansion for
 //! this user, and the one equality every compare uses. The parsing and the equality are pure;
 //! the Windows calls are in `sys`.
@@ -39,7 +39,7 @@ impl Kind {
         }
     }
 
-    /// The type an Undo writes a value back as (FED1): its own when it was a string (REG_SZ or
+    /// The type an Undo writes a value back as: its own when it was a string (REG_SZ or
     /// REG_EXPAND_SZ), else REG_EXPAND_SZ. Every other write is REG_EXPAND_SZ.
     pub fn restored(self) -> Kind {
         match self {
@@ -285,7 +285,7 @@ pub fn unexpanded(expanded: &[u16]) -> Option<String> {
 }
 
 /// Whether a value's units hold text after the first NUL (a REG_MULTI_SZ, or any value with a
-/// NUL inside): a read shows it up to there only (FED2). Trailing NULs are no text.
+/// NUL inside): a read shows it up to there only. Trailing NULs are no text.
 pub fn text_after_nul(units: &[u16]) -> bool {
     units.iter().position(|&u| u == 0).is_some_and(|i| units[i..].iter().any(|&u| u != 0))
 }
@@ -318,7 +318,7 @@ pub mod sys {
         }
     }
 
-    /// Whether a hive's Path holds text after its first NUL (FED2: `read` shows it up to there).
+    /// Whether a hive's Path holds text after its first NUL (`read` shows it up to there).
     /// False when it cannot be read (the read itself says so).
     pub fn holds_more(h: Hive) -> bool {
         holds_more_in(h, subkey(h))
@@ -444,7 +444,7 @@ pub mod sys {
         // SAFETY: a process handle the caller holds; the token is closed by `Token`.
         let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut t) } != 0;
         // A `Token` only for a token that opened: built eagerly on failure, its Drop would close
-        // NULL, clobbering the last error (and breaking into an attached debugger) (FA9).
+        // NULL, clobbering the last error (and breaking into an attached debugger).
         if ok { Some(Token(t)) } else { None }
     }
 
