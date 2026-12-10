@@ -251,6 +251,11 @@ reg delete "HKLM\SOFTWARE\VibePath" /f
 | `installer/` | The NSIS installer and its build script. |
 | `vendor/` | No crates: Slint 1.19.1 has the repaint fix the app once patched in; `vendor/README.md` says what it was. |
 
+There is a portable copy too, `VibePath_<version>_x64-portable.zip`, on the same release page: the
+same two signed exes with a file named `portable` beside them, and no installer. Unzip it anywhere
+and start `VibePath.exe`; it keeps what it saves in `VibePath-data` next to the exe. Its SHA-256 is in
+`SHA256SUMS.txt` as well.
+
 ## Building from source
 
 You need Rust on Windows (the MSVC target). `rust-toolchain.toml` pins Rust 1.99.1, and rustup
