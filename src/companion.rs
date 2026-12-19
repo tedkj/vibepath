@@ -4469,6 +4469,13 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
         Hive::User => health::entries_of(Hive::Machine, &other, &|x| s.pc.expand(x)).into_iter().filter(|e| !e.empty()).map(|e| e.expanded).collect(),
         Hive::Machine => Vec::new(),
     };
+    // The type the planned value is written as. User PATH keeps the type it has. Machine PATH goes
+    // through the administrator step, which writes REG_EXPAND_SZ whatever the type was (only its
+    // Undo writes a REG_SZ back, from its own record), so the plan says that type.
+    let kind_written = match hive {
+        Hive::Machine => env::Kind::ExpandSz,
+        Hive::User => kind_now.map(|k| k.restored()).unwrap_or(env::Kind::ExpandSz),
+    };
     let (items, drafts, kind_after) = match edits.restore {
         Some(id) => {
             let j = read_journal(s)?.unwrap_or_default();
@@ -4489,16 +4496,16 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
             }
             let list: Vec<W> = if target.raw.is_empty() { Vec::new() } else { wide::split_semi(&target.raw) };
             let items: Vec<Item> = list.iter().enumerate().map(|(i, t)| Item { id: i, orig: None, text: t.clone() }).collect();
-            // The value it writes keeps the PATH's type as it is now. The entries it
+            // The value it writes keeps User PATH's type as it is now. The entries it
             // puts back are rows, not judged for User PATH (the person's own record, as the
             // window's Restore); for Machine PATH every one is judged by `machine_unsafe` below.
-            let kind = kind_now.map(|k| k.restored()).unwrap_or(env::Kind::ExpandSz);
+            let kind = kind_written;
             let mut drafts = vec![Draft { action: "restore", item: usize::MAX, entry: w(&id.to_string()), from: None, journaled: false }];
             drafts.extend(put_back(&entries, kind_now.unwrap_or(kind), &items, kind, &expand_as));
             (items, drafts, kind)
         }
         None => {
-            let kind = kind_now.map(|k| k.restored()).unwrap_or(env::Kind::ExpandSz);
+            let kind = kind_written;
             let tidy_fact = |typed: &W| {
                 let exp = expand_as(kind, typed);
                 let f = facts(&exp, hive == Hive::Machine);
@@ -4528,7 +4535,9 @@ fn work_out(s: &Services, reader: &Reader, key: &str, hive: Hive, edits: &Edits,
         Some(_) => why.push("bad_value"),
         None => {}
     }
-    let unchanged = before.value().is_some_and(|v| *v == after) || (before.value().is_none() && after.raw.is_empty());
+    // The same text is no change. For Machine PATH that holds whatever its type is now: the type
+    // alone is never what a plan changes.
+    let unchanged = before.value().is_some_and(|v| v.raw == after.raw && (hive == Hive::Machine || v.kind == after.kind)) || (before.value().is_none() && after.raw.is_empty());
     if unchanged {
         why.push("no_change");
     }

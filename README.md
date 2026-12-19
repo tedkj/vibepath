@@ -101,8 +101,10 @@ program names would run from another folder (`shadows_path`). A plan that brings
 finding (a folder you can write added to Machine PATH, a PATH over its length) is not ready
 (`not_ready`). A plan holds the exact value it was made from and the exact value it writes;
 `apply` reads the PATH again and refuses (`changed`) unless it is byte for byte that value,
-requires the very folder it judged, keeps the registry type (`REG_SZ` stays `REG_SZ`) and never
-expands a variable. Every change is in the journal before it is made, as the window's are: a
+requires the very folder it judged, keeps User PATH's registry type (`REG_SZ` stays `REG_SZ`)
+and never expands a variable. Machine PATH is always written as `REG_EXPAND_SZ`, Windows' own
+type for it, as the window writes it, and the plan says so (`after.type`); only an undo puts a
+`REG_SZ` back. Every change is in the journal before it is made, as the window's are: a
 change killed half way is settled by the next `apply` or `undo` by what the PATH holds, and `undo`
 goes back from the window's changes as the window's Undo goes back from the command line's. After
 every change it sends the message that the environment changed, as the window does.
