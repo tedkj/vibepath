@@ -37,8 +37,10 @@ impl Editor {
         self.loaded.as_ref().map_or(&[][..], |v| v.raw.as_slice()) != self.value().as_slice()
     }
 
+    /// Apply would write something: an edit was made, or the value's type becomes REG_EXPAND_SZ.
+    /// No value at all with nothing added is no change: Apply must not make an empty Path.
     pub fn changed(&self) -> bool {
-        self.loaded.as_ref().map(|v| v.raw.as_slice()) != Some(self.value().as_slice()) || self.loaded.as_ref().is_some_and(|v| v.kind != env::Kind::ExpandSz)
+        self.edited() || self.loaded.as_ref().is_some_and(|v| v.kind != env::Kind::ExpandSz)
     }
 
     /// Move entry `i` up (`up`) or down; the new index.
