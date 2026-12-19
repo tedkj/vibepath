@@ -412,7 +412,7 @@ pub enum Msg {
     Details { path: W, details: Box<Details> },
     PathRead { seq: u64, read: Box<PathRead> },
     PathFacts { seq: u64, facts: Vec<Option<Facts>> },
-    PreviewFacts { seq: u64, facts: Vec<(W, Facts)> },
+    PreviewFacts { seq: u64, machine: bool, facts: Vec<(W, Facts)> },
     Procs { seq: u64, read: ProcsRead, read_at: i64 },
     Journal { entries: Vec<Entry>, note: String },
     Applied { seq: u64, outcome: Applied, journal: Vec<Entry> },
@@ -462,7 +462,7 @@ struct State {
     path_reading: bool,
     path: Option<PathRead>,
     facts: Vec<Option<Facts>>,
-    facts_by_entry: HashMap<String, Facts>,
+    facts_by_entry: HashMap<FactKey, Facts>,
     path_sel: usize,
     editor: Option<Editor>,
     editor_sel: usize,
@@ -475,7 +475,7 @@ struct State {
     /// Prepare the fix waits for the PATH read: the folder to move above WindowsApps.
     prepare: Option<(W, W)>,
     preview_seq: u64,
-    preview_facts: HashMap<String, Facts>,
+    preview_facts: HashMap<FactKey, Facts>,
     entry_purpose: Option<EntryPurpose>,
     entry_first: String,
     apply_seq: u64,
@@ -1056,21 +1056,21 @@ impl App {
                     let entries = st.path.as_ref().map(|p| p.entries.clone()).unwrap_or_default();
                     for (e, f) in entries.iter().zip(&facts) {
                         if let Some(f) = f {
-                            st.facts_by_entry.insert(fact_key(&e.expanded), f.clone());
+                            st.facts_by_entry.insert(fact_key(&e.expanded, e.hive), f.clone());
                         }
                     }
                     st.facts = facts;
                 }
                 self.render();
             }
-            Msg::PreviewFacts { seq, facts } => {
+            Msg::PreviewFacts { seq, machine, facts } => {
                 if seq != self.st.borrow().preview_seq {
                     return;
                 }
                 {
                     let mut st = self.st.borrow_mut();
                     for (e, f) in facts {
-                        st.preview_facts.insert(fact_key(&e), f);
+                        st.preview_facts.insert(fact_key(&e, if machine { Hive::Machine } else { Hive::User }), f);
                     }
                 }
                 self.render_preview();
@@ -1463,7 +1463,7 @@ impl App {
     fn editor_facts(&self, typed: &W, hive: Hive) -> Option<Facts> {
         let st = self.st.borrow();
         let exp = self.expand_for(typed, hive, st.editor.as_ref().and_then(|e| e.loaded.as_ref()).map(|v| v.kind));
-        st.facts_by_entry.get(&fact_key(&exp)).cloned().or_else(|| st.preview_facts.get(&fact_key(&exp)).cloned())
+        st.facts_by_entry.get(&fact_key(&exp, hive)).cloned().or_else(|| st.preview_facts.get(&fact_key(&exp, hive)).cloned())
     }
 
     /// An entry as the environment gets it: expanded unless the value stays REG_SZ (the editor
@@ -1638,13 +1638,14 @@ impl App {
         let hive = self.st.borrow().editor.as_ref().map(|e| e.hive).unwrap_or(Hive::User);
         let sys = self.sys();
         let seq = self.st.borrow().preview_seq;
-        let exps: Vec<W> = typed.iter().map(|t| sys.expand(t)).filter(|e| !self.st.borrow().facts_by_entry.contains_key(&fact_key(e)) && !self.st.borrow().preview_facts.contains_key(&fact_key(e))).collect();
+        let exps: Vec<W> = typed.iter().map(|t| sys.expand(t)).filter(|e| !self.st.borrow().facts_by_entry.contains_key(&fact_key(e, hive)) && !self.st.borrow().preview_facts.contains_key(&fact_key(e, hive))).collect();
         if exps.is_empty() {
             return;
         }
         self.bg(move |send| {
-            let facts: Vec<(W, Facts)> = exps.iter().map(|e| (e.clone(), sys.facts(e, hive == Hive::Machine))).collect();
-            send(Msg::PreviewFacts { seq, facts });
+            let machine = hive == Hive::Machine;
+            let facts: Vec<(W, Facts)> = exps.iter().map(|e| (e.clone(), sys.facts(e, machine))).collect();
+            send(Msg::PreviewFacts { seq, machine, facts });
         });
     }
 
@@ -1688,7 +1689,7 @@ impl App {
         let mut es = health::entries_of(Hive::Machine, &machine, &expand);
         es.extend(health::entries_of(Hive::User, &user, &expand));
         let rows: Vec<(health::Entry, Option<Facts>)> = es.into_iter().map(|e| {
-            let f = if e.empty() { None } else { st.facts_by_entry.get(&fact_key(&e.expanded)).cloned().or_else(|| st.preview_facts.get(&fact_key(&e.expanded)).cloned()) };
+            let f = if e.empty() { None } else { st.facts_by_entry.get(&fact_key(&e.expanded, e.hive)).cloned().or_else(|| st.preview_facts.get(&fact_key(&e.expanded, e.hive)).cloned()) };
             (e, f)
         }).collect();
         let (s32, _, _) = sys.system_dirs();
@@ -2466,9 +2467,13 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The key the facts of an entry are kept under: its section 5 form, lower case.
-fn fact_key(expanded: &[u16]) -> String {
-    wide::lossy(&env::norm(expanded)).to_lowercase()
+/// The key the facts of an entry are kept under: its section 5 form, lower case, and which PATH
+/// it is on. Who may write a folder is only worked out for Machine PATH, so the same folder on
+/// User PATH has other facts: one must never stand in for the other.
+type FactKey = (String, bool);
+
+fn fact_key(expanded: &[u16], hive: Hive) -> FactKey {
+    (wide::lossy(&env::norm(expanded)).to_lowercase(), hive == Hive::Machine)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2765,7 +2770,7 @@ impl App {
             v.selected = sel;
             for (i, typed) in ed.entries.iter().enumerate() {
                 let exp = self.svc.system.expand(typed);
-                let f = st.facts_by_entry.get(&fact_key(&exp)).or_else(|| st.preview_facts.get(&fact_key(&exp)));
+                let f = st.facts_by_entry.get(&fact_key(&exp, ed.hive)).or_else(|| st.preview_facts.get(&fact_key(&exp, ed.hive)));
                 let state = match f.map(|f| &f.state) {
                     _ if typed.is_empty() => 2,
                     None => 0,
