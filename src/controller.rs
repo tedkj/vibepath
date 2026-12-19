@@ -394,6 +394,9 @@ pub fn helper_refused(r: helper::Reason) -> String {
 pub const BACK_PREVIEW: &str = "The Preview shows the way back to the value before that change, as a new change.";
 
 /// After an Undo is refused while the editor holds edits not applied yet.
+/// After an Undo from History took the editor of the PATH it changed with it.
+pub const EDITS_GONE: &str = "The editor held edits not applied yet, made on the value before this Undo: they are gone, so make them again on the PATH as it is now.";
+
 pub const EDITS_KEPT: &str = "The editor holds edits not applied yet, so they were kept: Apply or Cancel them, then Undo again for the way back.";
 
 /// Why a change was refused or taken back because journal.json could not be saved.
@@ -1912,19 +1915,37 @@ impl App {
         });
     }
 
+    /// The editor after a change that was written, or may have been. An Apply's own editor is
+    /// done with. An Undo from History was never started from the editor: one open on the
+    /// other PATH stays as it is, edits and all; one on the PATH the Undo changed goes, since
+    /// its entries were loaded from the value before, and when it held edits not applied yet
+    /// the toast says so (the words to add to it).
+    fn editor_after(&self, hive: Hive) -> &'static str {
+        let mut st = self.st.borrow_mut();
+        let undo = st.undoing.take().is_some();
+        if undo && st.editor.as_ref().is_some_and(|e| e.hive != hive) {
+            return "";
+        }
+        let lost = undo && st.editor.as_ref().is_some_and(|e| e.edited());
+        st.editor = None;
+        drop(st);
+        if let Some(ui) = self.ui() {
+            ui.set_preview_open(false);
+        }
+        if lost { EDITS_GONE } else { "" }
+    }
+
     fn applied(&self, outcome: Applied) {
         match outcome {
             Applied::Done { hive, explorer, .. } => {
-                self.st.borrow_mut().editor = None;
-                if let Some(ui) = self.ui() {
-                    ui.set_preview_open(false);
-                }
+                let gone = self.editor_after(hive);
                 let tail = match explorer {
                     Some(true) => "Explorer has the new PATH: new windows from Start, Run and Explorer get it.",
                     Some(false) => "Explorer still has the old PATH: Broadcast again, or sign out and in.",
                     None => "Explorer's PATH could not be read to check it.",
                 };
-                self.toast(&format!("{} PATH changed (Undo is in History). {tail}", hive.word()), if explorer == Some(false) { ToastKind::Error } else { ToastKind::Ok }, None);
+                let text = format!("{} PATH changed (Undo is in History). {tail}", hive.word());
+                self.toast(&with_gone(text, gone), if explorer == Some(false) || !gone.is_empty() { ToastKind::Error } else { ToastKind::Ok }, None);
                 self.read_path();
                 self.read_procs();
             }
@@ -1958,19 +1979,13 @@ impl App {
                 }
             }
             Applied::Unknown { hive, why } => {
-                if let Some(ui) = self.ui() {
-                    ui.set_preview_open(false);
-                }
-                self.st.borrow_mut().editor = None;
-                self.toast(&format!("{} PATH: {why} Whether it was changed is not known: the PATH tab shows it as it is now.", hive.word()), ToastKind::Error, None);
+                let gone = self.editor_after(hive);
+                self.toast(&with_gone(format!("{} PATH: {why} Whether it was changed is not known: the PATH tab shows it as it is now.", hive.word()), gone), ToastKind::Error, None);
                 self.read_path();
             }
             Applied::Unsaved { hive, why } => {
-                if let Some(ui) = self.ui() {
-                    ui.set_preview_open(false);
-                }
-                self.st.borrow_mut().editor = None;
-                self.toast(&format!("{} PATH changed, but its Undo could not be saved to journal.json ({why}). VibePath tries again when History is opened, at the next change and when it closes; if it still cannot, the Undo is lost.", hive.word()), ToastKind::Error, None);
+                let gone = self.editor_after(hive);
+                self.toast(&with_gone(format!("{} PATH changed, but its Undo could not be saved to journal.json ({why}). VibePath tries again when History is opened, at the next change and when it closes; if it still cannot, the Undo is lost.", hive.word()), gone), ToastKind::Error, None);
                 self.read_path();
                 self.read_procs();
             }
@@ -3422,6 +3437,11 @@ pub fn partial_value(hive: Hive, kind: Kind, hidden: bool, undo: bool) -> Option
         _ if hidden => Some(format!("{} PATH can't be changed here. It has more text hidden after the part shown, and writing would replace the whole value with that part. Open it in regedit and save it to keep only the part shown, then {again}.", hive.word())),
         _ => None,
     }
+}
+
+/// A toast's words with what became of the editor's edits after them, when there is something to say.
+fn with_gone(text: String, gone: &str) -> String {
+    if gone.is_empty() { text } else { format!("{text} {gone}") }
 }
 
 /// An Apply, or a read, found PATH changed under the editor: the editor holds it as it is now.
