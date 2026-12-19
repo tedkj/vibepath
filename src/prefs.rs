@@ -284,14 +284,13 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         !self.memory && matches!(self.read_now(), Err(e) if e.kind() != std::io::ErrorKind::NotFound)
     }
 
-    /// Why a `locked` store's write did not happen, in words: `BUSY`, the lock's own name
+    /// Why a `locked` store's write did not happen, in words: `BUSY`, or the lock's own name
     /// ("journal.json.lock is not VibePath's; remove it") when a read-only hard link someone put
-    /// there sits at it (never touched), or that its folder is behind a link.
+    /// there sits at it (never touched).
     fn blocked_words(&self, b: crate::store_lock::Blocked) -> String {
         match b {
             crate::store_lock::Blocked::Busy => BUSY.to_string(),
             crate::store_lock::Blocked::NotOurs => format!("{}.lock is not VibePath's; remove it", self.path.file_name().unwrap_or_default().to_string_lossy()),
-            crate::store_lock::Blocked::Link => "its folder is behind a link, and VibePath never writes through one".to_string(),
         }
     }
 

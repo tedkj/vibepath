@@ -64,9 +64,6 @@ pub enum Blocked {
     /// A read-only file with other names (a hard link someone planted) sits at the lock's name:
     /// never touched; the window says the file is not the app's and should be removed.
     NotOurs,
-    /// The way to the store's folder goes through a link (one put under VibePath-data while the
-    /// window is open, say): the window writes nothing through it, as a companion refuses to.
-    Link,
 }
 
 /// Why `take` holds nothing.
@@ -186,10 +183,9 @@ pub fn for_window(path: &Path) -> Result<Option<Held>, Blocked> {
 /// a read-only medium): the window writes as it always did (the write itself fails where the
 /// folder cannot be written), and a companion refuses to write there (`update_locked`).
 /// Err(Busy): held by another writer, or stuck, for the whole wait; Err(NotOurs): a read-only
-/// hard link planted at the lock's name; Err(Link): the way to the folder goes through a link,
-/// which a plain-path write would follow: in all three the window writes nothing. A writable
-/// hard link planted there (2 or more names, held by nobody) loses that name first
-/// (`clear_planted`): the window's own lock name, cleared so its journal does not stop for good.
+/// hard link planted at the lock's name: in both the window writes nothing. A writable hard link
+/// planted there (2 or more names, held by nobody) loses that name first (`clear_planted`): the
+/// window's own lock name, cleared so its journal does not stop for good.
 pub fn for_window_within(path: &Path, wait: Duration) -> Result<Option<Held>, Blocked> {
     let (Some(dir), Some(name)) = (path.parent().filter(|d| !d.as_os_str().is_empty()), path.file_name().and_then(|n| n.to_str())) else {
         return Ok(None);
@@ -198,7 +194,6 @@ pub fn for_window_within(path: &Path, wait: Duration) -> Result<Option<Held>, Bl
         Ok(h) => Ok(Some(h)),
         Err(NotTaken::Busy | NotTaken::Stuck) => Err(Blocked::Busy),
         Err(NotTaken::NotOurs) => Err(Blocked::NotOurs),
-        Err(NotTaken::Unavailable("link")) => Err(Blocked::Link),
         Err(NotTaken::Unavailable(_)) => Ok(None),
     }
 }
