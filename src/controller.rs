@@ -1039,13 +1039,24 @@ impl App {
                 if seq != self.st.borrow().path_seq {
                     return;
                 }
-                let (followed, reading, hive) = {
+                let (followed, reading, hive, was_read) = {
                     let mut st = self.st.borrow_mut();
                     st.facts = vec![None; read.entries.len()];
                     let followed = editor_follows(&mut st, &read);
+                    // The editor's entries the read before had: `check_facts` left them to the
+                    // PATH read, so any this one has not (another program removed them while the
+                    // editor holds edits) are looked at on their own, below.
+                    let was_read: Vec<W> = match (st.editor.as_ref(), st.path.as_ref()) {
+                        (Some(e), Some(p)) => {
+                            let keys: Vec<FactKey> = p.entries.iter().filter(|x| x.hive == e.hive && !x.empty()).map(|x| fact_key(&x.expanded, e.hive)).collect();
+                            e.entries.iter().filter(|t| !t.is_empty() && keys.contains(&fact_key(&self.svc.system.expand(t), e.hive))).cloned().collect()
+                        }
+                        _ => Vec::new(),
+                    };
                     st.path = Some(*read);
-                    (followed, std::mem::take(&mut st.preview_reading), st.editor.as_ref().map(|e| e.hive))
+                    (followed, std::mem::take(&mut st.preview_reading), st.editor.as_ref().map(|e| e.hive), was_read)
                 };
+                self.check_facts(was_read);
                 self.after_path_read();
                 self.render();
                 let open = self.ui().is_some_and(|ui| ui.get_preview_open());
