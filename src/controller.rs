@@ -393,10 +393,10 @@ pub fn helper_refused(r: helper::Reason) -> String {
 /// After an Undo is refused: what the Preview it opens shows.
 pub const BACK_PREVIEW: &str = "The Preview shows the way back to the value before that change, as a new change.";
 
-/// After an Undo is refused while the editor holds edits not applied yet.
 /// After an Undo from History took the editor of the PATH it changed with it.
 pub const EDITS_GONE: &str = "The editor held edits not applied yet, made on the value before this Undo: they are gone, so make them again on the PATH as it is now.";
 
+/// After an Undo is refused while the editor holds edits not applied yet.
 pub const EDITS_KEPT: &str = "The editor holds edits not applied yet, so they were kept: Apply or Cancel them, then Undo again for the way back.";
 
 /// Why a change was refused or taken back because journal.json could not be saved.
@@ -2449,7 +2449,9 @@ impl App {
         // The chip's tip says what Windows records anyway (it was About's portable paragraph).
         let tip = match &self.svc.mode {
             Mode::Portable { dir } => format!("Settings, the journal and the original PATH copies: {}. {PORTABLE_TRACE}", crate::portable::paths(dir).config.parent().map(|p| p.display().to_string()).unwrap_or_default()),
-            Mode::ReadOnly { dir } => format!("Read-only: {} cannot be written; nothing is kept. {PORTABLE_TRACE}", dir.display()),
+            // Not "cannot be written": a folder whose VibePath-data or its config or local is a
+            // link is read-only too, though it can be written.
+            Mode::ReadOnly { dir } => format!("Read-only: {} cannot be used; nothing is kept. {PORTABLE_TRACE}", dir.display()),
             Mode::Installed => String::new(),
         };
         ui.set_portable_tip(s(clean_max(&tip, 600)));
