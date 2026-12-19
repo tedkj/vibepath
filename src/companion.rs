@@ -1536,7 +1536,9 @@ impl Places for Services {
 /// folder.
 pub fn folders() -> (crate::host::Paths, Vec<PathBuf>, Option<PathBuf>) {
     let installed = crate::host::paths_unverified();
-    let exe = std::env::current_exe().unwrap_or_default();
+    // The exe's final path, as `main` decides it for the window: started through a link or a
+    // subst letter, both still name the same copy and so the same journal.
+    let exe = crate::portable::own_final_path();
     #[allow(unused_mut)]
     let mut beside = exe.parent().filter(|d| crate::portable::has_marker(d) || crate::portable::on_removable(&exe)).map(Path::to_path_buf);
     let mut own = vec![installed.config.clone(), installed.local_data.clone()];
