@@ -3580,20 +3580,23 @@ fn others_cannot_swap(typed: &[u16], real: &[u16], target: Option<(u64, [u8; 16]
 /// mounted in a folder by its own root, `\\?\Volume{guid}\`: judged by its drive type
 /// as a drive letter is, since 2026-11-30) is DRIVE_FIXED by `GetDriveTypeW` (DRIVE_REMOVABLE:
 /// `removable_drive`), and its disk is not on a USB, SD or MMC bus (`portable::on_removable`,
-/// which takes either root). Anything else, a root of neither form included, is
+/// which takes either root). The PC's own disk (the volume with the Windows folder or the user's
+/// Local AppData) is always fixed. Anything else, a root of neither form included, is
 /// `not_fixed_drive`.
 fn fixed_disk(real: &[u16]) -> Result<(), &'static str> {
     let Some(n) = root_len(real) else { return Err("not_fixed_drive") };
     let root = wide::z(&real[..n]);
-    // SAFETY: a NUL-terminated root path.
-    match unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } {
-        3 => {}
-        2 => return Err("removable_drive"),
-        _ => return Err("not_fixed_drive"),
-    }
     // A drive path as it was always asked (`C:\...`); a volume's in its verbatim form, which
     // `GetVolumePathNameW` takes as it is (measured on this PC's own volume).
     let asked = if n == 7 { wide::path(&real[4..]) } else { wide::path(real) };
+    // SAFETY: a NUL-terminated root path.
+    match unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } {
+        3 => {}
+        // The PC's own disk is never a removable one, whatever its drive type says.
+        2 if crate::portable::on_pc_volume(&asked) => {}
+        2 => return Err("removable_drive"),
+        _ => return Err("not_fixed_drive"),
+    }
     if crate::portable::on_removable(&asked) {
         return Err("removable_drive");
     }

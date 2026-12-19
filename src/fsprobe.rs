@@ -45,6 +45,8 @@ pub fn drive_of(p: &[u16]) -> Drive {
         let root = w(&letter);
         // SAFETY: a NUL-terminated root.
         let t = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide::z(&root).as_ptr()) };
+        // The PC's own disk is never removable, whatever its drive type says.
+        let t = if t == 2 && crate::portable::on_pc_volume(std::path::Path::new(&letter)) { 3 } else { t };
         return drive_kind(t, || crate::portable::on_removable(std::path::Path::new(&letter)));
     }
     let _ = b;
