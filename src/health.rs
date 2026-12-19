@@ -300,7 +300,7 @@ pub fn judge(input: Input) -> Report {
                 State::Folder | State::NotLooked => {}
             }
             // The folder itself, or a folder on the way that can be renamed or re-pointed and
-            // another put in its place (the companion's machine check, WINDOW-R1): the same words.
+            // another put in its place (the companion's machine check): the same words.
             let swap = fa.state == State::Folder && fa.writable != Some(true) && fa.relinkable == Some(Ok(true));
             let open = fa.state == State::Folder && fa.open_to_all;
             if machine && open {

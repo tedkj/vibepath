@@ -293,7 +293,7 @@ fn steps(p: &[u16]) -> Result<Vec<(W, W)>, String> {
 }
 
 /// Whether this user, without admin rights, can swap a folder on the way to the folder `p` for
-/// another, so the entry later names a folder it writes (the companion's machine check, WINDOW-R1:
+/// another, so the entry later names a folder it writes (the companion's machine check:
 /// the same steps): every step below the drive's root, as named and as the folder really is
 /// (`acl::final_path`, past every link), judged by `acl::user_can_swap` (the folder above may
 /// delete it, or the step's own permissions let it be deleted, re-permissioned or taken over; a

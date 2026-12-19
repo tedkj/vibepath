@@ -2990,7 +2990,7 @@ impl App {
                 v.detail.pairs.push(pair("Drive", drive, false));
                 if e.hive == Hive::Machine {
                     // A folder on the way that can be renamed or re-pointed is a third, true answer
-                    // beside the danger line (WINDOW-R1).
+                    // beside the danger line.
                     v.detail.pairs.push(pair("You can write it", match (f.writable, &f.relinkable) {
                         (Some(true), _) => "yes, without admin rights",
                         (_, Some(Ok(true))) if f.state == FactState::Folder => "yes, without admin rights, by changing this folder or one on the way",
