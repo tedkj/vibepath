@@ -3370,7 +3370,10 @@ pub fn procs_job(sys: &dyn System) -> ProcsRead {
     ProcsRead { rows: out, problems }
 }
 
-/// Explorer has the PATH a program started now gets (None: no Explorer of ours could be read).
+/// Explorer has the PATH a program started now gets (None: no Explorer of ours could be read):
+/// the same entries in the same order, nothing more. An entry more than the registry's is not
+/// "its own additions" here, as it is for a terminal with a venv: after a change that only
+/// removed entries, it is how an Explorer that did not take the change looks.
 pub fn explorer_has_new_path(sys: &dyn System) -> Option<bool> {
     let fresh = sys.new_window().ok()?.get("PATH").cloned().map(|p| env::entries(&p))?;
     let mut any = None;
@@ -3380,7 +3383,7 @@ pub fn explorer_has_new_path(sys: &dyn System) -> Option<bool> {
         }
         if let Ok(pe) = sys.process_env(p.pid, p.start) {
             let v = stale::compare(pe.env.get("PATH").map(|x| x.as_slice()), &fresh);
-            let ok = matches!(v, Verdict::Current | Verdict::Own { .. });
+            let ok = matches!(v, Verdict::Current);
             any = Some(any.unwrap_or(true) && ok);
         }
     }
