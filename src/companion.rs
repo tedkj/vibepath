@@ -4908,6 +4908,9 @@ struct Change<'a> {
     note: String,
     /// For apply: the plans folder and the plan's id (its mark).
     plan: Option<(&'a guard::OwnFolder, &'a str)>,
+    /// For apply of a Machine PATH plan: the SHA-256 of the plan's file, which its binding in the
+    /// administrator-only records names. The binding is taken once the journal holds the change.
+    binding: Option<String>,
     /// For undo: the entry that must be done (or settled done) in the journal as read under its
     /// lock when the way back is recorded.
     requires_done: Option<u64>,
@@ -5013,6 +5016,16 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
         };
         crate::store_lock::update_locked::<crate::journal::Journal, (), ()>(&file, s.wait, HISTORY_CAP, put).or_else(|_| crate::store_lock::update_locked::<crate::journal::Journal, (), ()>(&file, s.wait, HISTORY_CAP, put))
     };
+    // A Machine PATH plan's binding is used up here, not sooner: the journal now holds the
+    // change, so the plan is spent either way. A refusal before this point (the journal busy,
+    // the original copy not saved) leaves the plan as it was, and the same apply can be tried
+    // again.
+    if let (Some(sha), Some(job), Some((_, plan))) = (&c.binding, machine, c.plan)
+        && let Err(e) = job.plans().take_plan(plan, sha, now.div_euclid(1000))
+    {
+        let _ = finish("refused", "not done: the plan's binding in the administrator-only records could not be used", None, None);
+        return Ok(Made::NotDone(id, "refused", Some(crate::text::clean_max(&e, 200))));
+    }
     if let Some((plans, plan)) = c.plan
         && let Err(e) = write_mark(plans, plan, "started", id)
     {
@@ -5232,11 +5245,14 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         let note = format!("{base}{} ({})", plan.edits.restore.map(|r| format!(" restore {r}")).unwrap_or_default(), s.route.name);
         let (_dir, _change_lock) = change_lock(s)?;
         // A Machine PATH plan is applied only when its file is exactly the one the
-        // elevated plan bound in the helper's admin-only store (taken: used once). A User PATH
-        // plan has no binding, so it can never become a Machine PATH apply.
-        if hive == Hive::Machine {
-            let taken = s.machine.as_ref().ok_or_else(|| "no administrator step here".to_string()).and_then(|m| m.plans().take_plan(id, &sha256_bytes(&bytes), (s.now_ms)().div_euclid(1000)));
-            if let Err(e) = taken {
+        // elevated plan bound in the helper's admin-only store. Asked here, before anything else
+        // is looked at; the binding is taken (used once) by `make_change`, when the journal holds
+        // the change, so an apply refused before that for a passing reason can be tried again. A
+        // User PATH plan has no binding, so it can never become a Machine PATH apply.
+        let binding = (hive == Hive::Machine).then(|| sha256_bytes(&bytes));
+        if let Some(sha) = &binding {
+            let held = s.machine.as_ref().ok_or_else(|| "no administrator step here".to_string()).and_then(|m| m.plans().holds_plan(id, sha, (s.now_ms)().div_euclid(1000)));
+            if let Err(e) = held {
                 return Err(Failure::refused("That Machine PATH plan is not the one an elevated plan bound in VibePath's administrator-only records (the file was changed, or never bound), so nothing was changed.", "plan_unbound").with_detail(crate::text::clean_max(&e, 200)));
             }
         }
@@ -5279,7 +5295,7 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         let change = crate::editor::summary(&wk.diff);
         // A restore is a new change, as the window's Restore this version is (`undoes` stays for
         // an Undo; the restored entry's id is in the note).
-        let made = make_change(s, &key, Change { hive, record: None, expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), requires_done: None })?;
+        let made = make_change(s, &key, Change { hive, record: None, expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), binding, requires_done: None })?;
         Ok(made_doc(s, hive, made, "applied", vec![("plan", J::from(id)), ("hive", J::from(crate::journal::hive_key(hive)))], &change))
     })();
     match r {
@@ -5388,7 +5404,7 @@ fn undo_cmd(id: u64, s: &Services) -> Outcome<J> {
         }
         let what = format!("went back from change {id}");
         let record = if hive == Hive::Machine { crate::journal::record_id(&e) } else { None };
-        let made = make_change(s, &key, Change { hive, record, expected: now.value().cloned(), new, undoes: Some(id), note: format!("{NOTE} undo ({})", s.route.name), plan: None, requires_done: Some(id) })?;
+        let made = make_change(s, &key, Change { hive, record, expected: now.value().cloned(), new, undoes: Some(id), note: format!("{NOTE} undo ({})", s.route.name), plan: None, binding: None, requires_done: Some(id) })?;
         Ok(made_doc(s, hive, made, "undone", vec![("entry", J::from(id))], &what))
     })();
     match r {

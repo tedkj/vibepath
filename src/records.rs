@@ -183,6 +183,10 @@ pub trait PlanBindings {
     fn bind_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String>;
     /// Take (consume) a plan's binding when it binds these bytes; Err in words otherwise.
     fn take_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String>;
+    /// Whether a plan's binding binds these bytes, the binding left where it is (an apply asks
+    /// this first and takes the binding only once its change is in the journal); Err in words
+    /// otherwise, as `take_plan`.
+    fn holds_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String>;
 }
 
 /// Bindings in memory (the tests').
@@ -207,6 +211,14 @@ impl PlanBindings for MemoryPlans {
                 m.remove(&name);
                 Ok(())
             }
+            Some(_) => Err("the plan is not the one bound".into()),
+            None => Err("no binding of this plan".into()),
+        }
+    }
+    fn holds_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String> {
+        let name = binding_name(plan).ok_or("not a plan id")?;
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&name) {
+            Some(b) if binds(b, plan, sha256, now_s) => Ok(()),
             Some(_) => Err("the plan is not the one bound".into()),
             None => Err("no binding of this plan".into()),
         }
@@ -550,6 +562,15 @@ pub mod sys {
                     let k = create()?;
                     delete(&k, &crate::wide::w(&name))
                 }
+                Some(_) => Err("the plan is not the one bound".into()),
+                None => Err("no binding of this plan".into()),
+            }
+        }
+        fn holds_plan(&self, plan: &str, sha256: &str, now_s: i64) -> Result<(), String> {
+            let name = binding_name(plan).ok_or("not a plan id")?;
+            let Some(k) = open()? else { return Err("no binding of this plan".into()) };
+            match read_value(&k, &crate::host::wide(&name))? {
+                Some(b) if binds(&b, plan, sha256, now_s) => Ok(()),
                 Some(_) => Err("the plan is not the one bound".into()),
                 None => Err("no binding of this plan".into()),
             }
