@@ -1826,7 +1826,7 @@ impl App {
             notes.push(Line { text: s("Checking the new entries…"), state: 0, mono: false, strong: false });
         }
         // A value no Apply would write (the helper's rules, for both hives): said, and Apply off.
-        let refused = helper::check_value(&ed.value());
+        let refused = not_written(&*self.svc.system, ed.hive, &ed.value());
         if let Some(r) = refused {
             // A hidden character is named with its entry, so it can be cleaned.
             let text = match ed.first_bad() {
@@ -3500,13 +3500,41 @@ fn editor_follows(st: &mut State, read: &PathRead) -> Followed {
     Followed::Yes
 }
 
+/// Why no Apply would write `new` as this PATH: the rules every value meets
+/// (`helper::check_value`), and for Machine PATH the helper's own as well (`helper::check_new`:
+/// not empty, System32 in it), judged with this PC's System32 and the expansion the window reads
+/// PATH with. The helper still decides for itself; this only saves a prompt it would refuse after.
+fn not_written(sys: &dyn System, hive: Hive, new: &[u16]) -> Option<helper::Reason> {
+    /// Machine PATH for `helper::check_new` alone: never read or written through this.
+    struct Judged<'a>(&'a dyn System);
+    impl helper::MachinePath for Judged<'_> {
+        fn read(&self) -> env::Read {
+            env::Read::Error("not read here".into())
+        }
+        fn write(&self, _raw: &[u16], _kind: Kind) -> Result<(), u32> {
+            Err(5)
+        }
+        fn system32(&self) -> W {
+            self.0.system_dirs().0
+        }
+        fn expand(&self, raw: &[u16]) -> W {
+            self.0.expand(raw)
+        }
+    }
+    match hive {
+        Hive::User => helper::check_value(new),
+        Hive::Machine => helper::check_new(new, &Judged(sys)),
+    }
+}
+
 /// Steps 1-6 as numbered below, on a worker.
 pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool) -> Applied {
     let hive = job.hive;
-    // User PATH meets the rules the helper holds Machine PATH to (the same validator and words).
-    if hive == Hive::User
-        && !job.delete
-        && let Some(r) = helper::check_value(&job.new)
+    // User PATH meets the rules the helper holds Machine PATH to (the same validator and words),
+    // and a Machine PATH the helper always refuses is refused here, before Windows asks for
+    // administrator rights and before anything is saved.
+    if !(hive == Hive::User && job.delete)
+        && let Some(r) = not_written(sys, hive, &job.new)
     {
         return Applied::NotDone { hive, why: format!("{}.", r.words()), state: "refused" };
     }
