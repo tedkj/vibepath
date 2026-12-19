@@ -484,8 +484,10 @@ struct State {
     preview_facts: HashMap<FactKey, Facts>,
     /// The reads of `preview_facts` still out (of this `preview_seq`).
     facts_jobs: usize,
-    /// Tidy was pressed: it runs when the facts it asked for again have all landed.
-    tidy_waiting: bool,
+    /// Tidy was pressed in the editor of this PATH: it runs when the facts it asked for again have
+    /// all landed. Dropped when that editor closes or another opens, so a late read never tidies
+    /// an editor Tidy was not pressed in.
+    tidy_waiting: Option<Hive>,
     entry_purpose: Option<EntryPurpose>,
     entry_first: String,
     apply_seq: u64,
@@ -1053,7 +1055,7 @@ impl App {
                     if let Some(ui) = self.ui() {
                         ui.set_preview_open(false);
                     }
-                    self.st.borrow_mut().tidy_waiting = false;
+                    self.st.borrow_mut().tidy_waiting = None;
                     self.toast(&changed_since(hive), ToastKind::Error, None);
                 } else if open && (followed != Followed::No || reading) {
                     self.render_preview();
@@ -1471,6 +1473,7 @@ impl App {
         };
         let mut st = self.st.borrow_mut();
         st.editor = Some(Editor { hidden, ..Editor::new(hive, loaded) });
+        st.tidy_waiting = None;
         st.editor_sel = 0;
         st.tab = Some(Tab::Path);
         drop(st);
@@ -1527,7 +1530,9 @@ impl App {
                 }
             }
             act::CANCEL_EDIT => {
-                self.st.borrow_mut().editor = None;
+                let mut st = self.st.borrow_mut();
+                st.editor = None;
+                st.tidy_waiting = None;
             }
             act::PREVIEW => self.open_preview(),
             _ => {}
@@ -1542,8 +1547,8 @@ impl App {
         let entries: Vec<W> = {
             let mut st = self.st.borrow_mut();
             let Some(e) = st.editor.as_ref() else { return };
-            let entries = e.entries.iter().filter(|x| !x.is_empty()).cloned().collect();
-            st.tidy_waiting = true;
+            let (hive, entries) = (e.hive, e.entries.iter().filter(|x| !x.is_empty()).cloned().collect());
+            st.tidy_waiting = Some(hive);
             // Set before either read is started, so the first to land does not run Tidy alone.
             st.path_reading = true;
             entries
@@ -1556,10 +1561,14 @@ impl App {
     fn tidy_when_read(&self) {
         {
             let mut st = self.st.borrow_mut();
-            if !st.tidy_waiting || st.path_reading || st.facts_jobs > 0 {
+            let Some(hive) = st.tidy_waiting else { return };
+            if st.path_reading || st.facts_jobs > 0 {
                 return;
             }
-            st.tidy_waiting = false;
+            st.tidy_waiting = None;
+            if st.editor.as_ref().is_none_or(|e| e.hive != hive) {
+                return;
+            }
         }
         self.tidy_now();
     }
@@ -1932,6 +1941,7 @@ impl App {
         }
         let lost = undo && st.editor.as_ref().is_some_and(|e| e.edited());
         st.editor = None;
+        st.tidy_waiting = None;
         drop(st);
         if let Some(ui) = self.ui() {
             ui.set_preview_open(false);
