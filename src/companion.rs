@@ -1559,14 +1559,15 @@ pub fn folders() -> (crate::host::Paths, Vec<PathBuf>, Option<PathBuf>) {
 /// A portable copy's `VibePath-data`, before a command writes into it: with `make`, made first,
 /// right before the first write (the shared library makes the data folders below it, but not
 /// this one; a failure to make it is left to the write that follows, which refuses in its own
-/// words). One that is a link is refused: the library would go through it.
+/// words). One that is a link, or that has a link as its `config` or `local`, is refused: the
+/// library would go through the first, and the window's own files are behind the others.
 fn data_root(s: &Services, make: bool) -> Result<(), Failure> {
     if let Some(dir) = &s.portable {
         if make {
             let _ = crate::portable::make_data_root(dir);
         }
         if crate::portable::data_root_is_link(dir) {
-            return Err(Failure::refused("VibePath-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
+            return Err(Failure::refused("VibePath-data beside the exe, or config or local in it, leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
         }
     }
     Ok(())
@@ -1856,11 +1857,11 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
         Line::Which { typed, command, context, started, shells, details, private } => which(&Which { typed, command, context, started, shells, details, private }, s),
         Line::Path { private } => Ok(path_cmd(private, call, s)),
         Line::Stale { private } => Ok(stale_cmd(private, call, s)),
-        // Both need VibePath's own data folder (the journal, the cool-down's stamp): one that is not
-        // on this PC is refused before anything there is opened.
-        Line::History { values, private } => own_data_here(s).map(|_| history_cmd(values, private, call, s)),
-        // The commands that write there also refuse a portable copy's data folder that is a link
-        // (`data_root`), before anything there is read or written.
+        // Every command that needs VibePath's own data folder (the journal, the plans, the
+        // cool-down's stamp), to read it or to write it: one that is not on this PC is refused
+        // before anything there is opened, and so is a portable copy's data folder that is a link
+        // (`data_root`).
+        Line::History { values, private } => own_data_here(s).and_then(|_| data_root(s, false)).map(|_| history_cmd(values, private, call, s)),
         Line::Broadcast => match own_data_here(s).and_then(|_| data_root(s, false)) {
             Ok(()) => return broadcast_cmd(s),
             Err(f) => Err(f),
@@ -1878,7 +1879,7 @@ fn body(l: Line, call: &Call, s: &Services) -> Outcome<J> {
             Ok(()) => return undo_cmd(id, s),
             Err(f) => Err(f),
         },
-        Line::Export { id, before } => own_data_here(s).and_then(|_| export_cmd(id, before, call, s)),
+        Line::Export { id, before } => own_data_here(s).and_then(|_| data_root(s, false)).and_then(|_| export_cmd(id, before, call, s)),
     };
     match r {
         Ok(j) => Outcome::ok(j),

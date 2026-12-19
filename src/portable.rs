@@ -172,8 +172,9 @@ pub fn writable(dir: &Path) -> bool {
     }
 }
 
-/// The mode for an exe at `exe`. A `VibePath-data` beside it that is a link makes the copy
-/// read-only, so nothing is read or written through it.
+/// The mode for an exe at `exe`. A `VibePath-data` beside it that is a link, or that has a link
+/// as its `config` or `local`, makes the copy read-only, so nothing is read or written through
+/// it: the settings and the journal are then kept in memory only.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
@@ -202,12 +203,15 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Whether `<dir>\VibePath-data` is a link (a junction or a symbolic link). The shared library
-/// takes no link from the data folder down, but this one sits above it, where the library goes
-/// through a junction to a local disk: so the window and the command line refuse such a link
-/// themselves, or anyone holding the stick could send their writes into another folder.
+/// Whether `<dir>\VibePath-data`, or `config` or `local` right under it, is a link (a junction
+/// or a symbolic link). The shared library takes no link from the data folder down, but
+/// `VibePath-data` sits above it, where the library goes through a junction to a local disk, and
+/// the window writes its settings and journal by plain paths: so the window and the command line
+/// refuse such a link themselves, or anyone holding the stick could send their writes into
+/// another folder.
 pub fn data_root_is_link(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    let data = dir.join(DATA);
+    [data.clone(), data.join("config"), data.join("local")].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
 }
