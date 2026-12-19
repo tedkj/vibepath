@@ -29,9 +29,9 @@ written in Rust with a native Slint interface, with no browser engine inside.
   also keeps its own undo records in `HKLM\SOFTWARE\VibePath`, where only administrators can
   write.
 - **Portable:** with a file named `portable` beside `VibePath.exe`, or on a USB stick or SD card,
-  it keeps everything in `VibePath-data` beside the exe instead. The PC's own disk never counts
-  as a stick or a card: a copy on the disk that holds Windows or your user profile is portable
-  only with the `portable` file.
+  it keeps everything in `VibePath-data` beside the exe instead. A copy on the drive that holds
+  Windows or your AppData folder is never taken for a stick or a card: there only the `portable`
+  file makes it portable.
 
 ## What it connects to
 
