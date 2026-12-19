@@ -1808,10 +1808,14 @@ impl App {
         let report = self.preview_report(&ed);
         notes.push(Line { text: s(format!("Merged after: {} of 32\u{a0}767 characters.", health::thousands(report.merged_len))), state: 2, mono: false, strong: false });
         // The findings the new value has: the general ones and those of the edited hive's entries.
+        // One that was there before is the same finding by what it is and where (as
+        // VibePath-cli.exe's plan compares them), never by its sentence: the numbers in it move
+        // with any edit (a PATH still too long, a repeat whose entries shifted).
         let before = self.report();
-        let had: Vec<String> = before.as_ref().map(|r| r.rows.iter().flat_map(|x| x.findings.iter().map(|f| f.text.clone())).chain(r.general.iter().map(|g| g.text.clone())).collect()).unwrap_or_default();
+        let had = before.as_ref().map(crate::companion::finding_keys).unwrap_or_default();
         let mut n = 0;
-        for f in report.general.iter().chain(report.rows.iter().filter(|r| r.entry.hive == ed.hive).flat_map(|r| r.findings.iter())) {
+        let of_rows = report.rows.iter().filter(|r| r.entry.hive == ed.hive).flat_map(|r| r.findings.iter().map(move |f| (Some(&r.entry), f)));
+        for (entry, f) in report.general.iter().map(|f| (None, f)).chain(of_rows) {
             if f.level < health::WARN && f.level != health::UNKNOWN {
                 continue;
             }
@@ -1819,7 +1823,7 @@ impl App {
             if n > 12 {
                 break;
             }
-            let fresh = !had.contains(&f.text);
+            let fresh = !had.contains(&crate::companion::finding_key(f, entry));
             notes.push(Line { text: s(format!("{}{}", if fresh { "New: " } else { "Still: " }, f.text)), state: f.level, mono: false, strong: false });
         }
         if report.checking > 0 {

@@ -4397,7 +4397,7 @@ fn judge_entry(s: &Services, judge: &Judge, path: &[u16], typed: &[u16], windows
 /// entries: an entry's number moves when another is added) or, for a value as a whole, the hive it
 /// names. Never the numbers a sentence carries (a PATH made shorter but still too long is the same
 /// finding).
-fn finding_key(f: &health::Finding, entry: Option<&health::Entry>) -> (String, String) {
+pub(crate) fn finding_key(f: &health::Finding, entry: Option<&health::Entry>) -> (String, String) {
     let code = match finding_code(&f.text) {
         "other" => f.text.clone(),
         c => c.to_string(),
@@ -4410,7 +4410,7 @@ fn finding_key(f: &health::Finding, entry: Option<&health::Entry>) -> (String, S
 }
 
 /// Every finding of a report by its key.
-fn finding_keys(r: &health::Report) -> Vec<(String, String)> {
+pub(crate) fn finding_keys(r: &health::Report) -> Vec<(String, String)> {
     r.rows.iter().flat_map(|row| row.findings.iter().map(move |f| finding_key(f, Some(&row.entry)))).chain(r.general.iter().map(|g| finding_key(g, None))).collect()
 }
 
