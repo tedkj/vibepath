@@ -457,6 +457,9 @@ struct State {
     match_sel: usize,
     details: HashMap<W, Details>,
     details_pending: Vec<W>,
+    /// Details read before the last Resolve: shown until that file is looked at again, which
+    /// reads it again (the file at a path can be replaced while the window is open).
+    details_stale: Vec<W>,
     // ---- PATH ----
     path_seq: u64,
     path_reading: bool,
@@ -476,6 +479,10 @@ struct State {
     prepare: Option<(W, W)>,
     preview_seq: u64,
     preview_facts: HashMap<FactKey, Facts>,
+    /// The reads of `preview_facts` still out (of this `preview_seq`).
+    facts_jobs: usize,
+    /// Tidy was pressed: it runs when the facts it asked for again have all landed.
+    tidy_waiting: bool,
     entry_purpose: Option<EntryPurpose>,
     entry_first: String,
     apply_seq: u64,
@@ -1006,6 +1013,7 @@ impl App {
                     st.resolving = false;
                     st.resolved = Some(*out);
                     st.match_sel = 0;
+                    st.details_stale = st.details.keys().cloned().collect();
                 }
                 self.select_winner();
                 self.render();
@@ -1015,6 +1023,7 @@ impl App {
                 {
                     let mut st = self.st.borrow_mut();
                     st.details_pending.retain(|p| *p != path);
+                    st.details_stale.retain(|p| *p != path);
                     st.details.insert(path, *details);
                 }
                 if self.tab() == Tab::Command {
@@ -1041,6 +1050,7 @@ impl App {
                     if let Some(ui) = self.ui() {
                         ui.set_preview_open(false);
                     }
+                    self.st.borrow_mut().tidy_waiting = false;
                     self.toast(&changed_since(hive), ToastKind::Error, None);
                 } else if open && (followed != Followed::No || reading) {
                     self.render_preview();
@@ -1054,6 +1064,9 @@ impl App {
                     let mut st = self.st.borrow_mut();
                     st.path_reading = false;
                     let entries = st.path.as_ref().map(|p| p.entries.clone()).unwrap_or_default();
+                    // Only what this read holds: an entry no longer in the registry is read on
+                    // its own when the editor has it (`check_facts`).
+                    st.facts_by_entry.clear();
                     for (e, f) in entries.iter().zip(&facts) {
                         if let Some(f) = f {
                             st.facts_by_entry.insert(fact_key(&e.expanded, e.hive), f.clone());
@@ -1061,6 +1074,9 @@ impl App {
                     }
                     st.facts = facts;
                 }
+                self.tidy_when_read();
+                // An open Preview is judged by these facts: shown again now that they are in.
+                self.render_preview();
                 self.render();
             }
             Msg::PreviewFacts { seq, machine, facts } => {
@@ -1069,10 +1085,12 @@ impl App {
                 }
                 {
                     let mut st = self.st.borrow_mut();
+                    st.facts_jobs = st.facts_jobs.saturating_sub(1);
                     for (e, f) in facts {
                         st.preview_facts.insert(fact_key(&e, if machine { Hive::Machine } else { Hive::User }), f);
                     }
                 }
+                self.tidy_when_read();
                 self.render_preview();
                 self.render();
             }
@@ -1265,8 +1283,9 @@ impl App {
         self.st.borrow().resolved.as_ref().and_then(|r| r.per.get(shell.index()).cloned())
     }
 
-    /// Read the selected file match's details (and the winner's) on a worker, once a session
-    /// per file identity, size and time.
+    /// Read the selected file match's details (and the winner's) on a worker: once per Resolve
+    /// for a path, and the worker reads the file itself once a session per file identity, size
+    /// and time.
     fn load_details(&self) {
         let Some(res) = self.current_resolution() else { return };
         let sel = self.st.borrow().match_sel;
@@ -1284,7 +1303,7 @@ impl App {
             let read_from = self.read_from(&path);
             {
                 let mut st = self.st.borrow_mut();
-                if st.details.contains_key(&path) || st.details_pending.contains(&path) {
+                if (st.details.contains_key(&path) && !st.details_stale.contains(&path)) || st.details_pending.contains(&path) {
                     continue;
                 }
                 st.details_pending.push(path.clone());
@@ -1513,7 +1532,36 @@ impl App {
         self.render();
     }
 
+    /// Tidy judges by what is there now, not by what the window last read (a folder made since
+    /// would be removed as dead): every entry's facts are read again first, and Tidy runs when
+    /// they have landed (`tidy_when_read`).
     fn tidy(&self) {
+        let entries: Vec<W> = {
+            let mut st = self.st.borrow_mut();
+            let Some(e) = st.editor.as_ref() else { return };
+            let entries = e.entries.iter().filter(|x| !x.is_empty()).cloned().collect();
+            st.tidy_waiting = true;
+            // Set before either read is started, so the first to land does not run Tidy alone.
+            st.path_reading = true;
+            entries
+        };
+        self.fresh_preview_facts(entries);
+        self.read_path();
+    }
+
+    /// Runs the Tidy that was waiting, once the PATH read and the added entries' reads are in.
+    fn tidy_when_read(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            if !st.tidy_waiting || st.path_reading || st.facts_jobs > 0 {
+                return;
+            }
+            st.tidy_waiting = false;
+        }
+        self.tidy_now();
+    }
+
+    fn tidy_now(&self) {
         let (hive, machine_entries) = {
             let st = self.st.borrow();
             let Some(e) = st.editor.as_ref() else { return };
@@ -1632,16 +1680,30 @@ impl App {
         }
     }
 
-    /// Facts for entries the PATH read did not have (added or edited ones), for the editor's
-    /// rows, Tidy and the Preview.
+    /// The facts of the editor's added or edited entries read again from nothing (the Preview
+    /// and Tidy): what an earlier look found may no longer be so.
+    fn fresh_preview_facts(&self, typed: Vec<W>) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.preview_seq += 1;
+            st.preview_facts.clear();
+            st.facts_jobs = 0;
+        }
+        self.check_facts(typed);
+    }
+
+    /// Facts for entries the PATH read does not have (added or edited ones), for the editor's
+    /// rows, Tidy and the Preview. The read's own entries get theirs with every PATH read.
     fn check_facts(&self, typed: Vec<W>) {
         let hive = self.st.borrow().editor.as_ref().map(|e| e.hive).unwrap_or(Hive::User);
         let sys = self.sys();
         let seq = self.st.borrow().preview_seq;
-        let exps: Vec<W> = typed.iter().map(|t| sys.expand(t)).filter(|e| !self.st.borrow().facts_by_entry.contains_key(&fact_key(e, hive)) && !self.st.borrow().preview_facts.contains_key(&fact_key(e, hive))).collect();
+        let read: Vec<FactKey> = self.st.borrow().path.as_ref().map(|p| p.entries.iter().filter(|x| x.hive == hive && !x.empty()).map(|x| fact_key(&x.expanded, hive)).collect()).unwrap_or_default();
+        let exps: Vec<W> = typed.iter().map(|t| sys.expand(t)).filter(|e| !read.contains(&fact_key(e, hive))).collect();
         if exps.is_empty() {
             return;
         }
+        self.st.borrow_mut().facts_jobs += 1;
         self.bg(move |send| {
             let machine = hive == Hive::Machine;
             let facts: Vec<(W, Facts)> = exps.iter().map(|e| (e.clone(), sys.facts(e, machine))).collect();
@@ -1661,7 +1723,7 @@ impl App {
             st.preview_reading = true;
             missing
         };
-        self.check_facts(missing);
+        self.fresh_preview_facts(missing);
         if let Some(ui) = self.ui() {
             ui.set_preview_open(true);
         }
