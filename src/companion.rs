@@ -4396,10 +4396,12 @@ fn judge_entry(s: &Services, judge: &Judge, path: &[u16], typed: &[u16], windows
 /// text only when it has none) and where it is: the entry (by its expansion, as VibePath compares
 /// entries: an entry's number moves when another is added) or, for a value as a whole, the hive it
 /// names. Never the numbers a sentence carries (a PATH made shorter but still too long is the same
-/// finding).
+/// finding). A folder that beats Windows' own commands is marked: moved above System32, a folder
+/// you can write is a worse finding than the one it was.
 pub(crate) fn finding_key(f: &health::Finding, entry: Option<&health::Entry>) -> (String, String) {
     let code = match finding_code(&f.text) {
         "other" => f.text.clone(),
+        c if f.text.contains("it beats Windows' own commands") => format!("{c}{BEATS}"),
         c => c.to_string(),
     };
     let at = match entry {
@@ -4409,9 +4411,16 @@ pub(crate) fn finding_key(f: &health::Finding, entry: Option<&health::Entry>) ->
     (code, at)
 }
 
-/// Every finding of a report by its key.
+/// `finding_key`'s mark for a folder that beats Windows' own commands.
+const BEATS: &str = "|beats";
+
+/// Every finding of a report before a change by its key; one marked `BEATS` also without the mark,
+/// since moving such a folder below System32 brings nothing new.
 pub(crate) fn finding_keys(r: &health::Report) -> Vec<(String, String)> {
-    r.rows.iter().flat_map(|row| row.findings.iter().map(move |f| finding_key(f, Some(&row.entry)))).chain(r.general.iter().map(|g| finding_key(g, None))).collect()
+    let mut keys: Vec<(String, String)> = r.rows.iter().flat_map(|row| row.findings.iter().map(move |f| finding_key(f, Some(&row.entry)))).chain(r.general.iter().map(|g| finding_key(g, None))).collect();
+    let unmarked: Vec<(String, String)> = keys.iter().filter_map(|(c, at)| Some((c.strip_suffix(BEATS)?.to_string(), at.clone()))).collect();
+    keys.extend(unmarked);
+    keys
 }
 
 /// The finding's place: its entry's number in the edited hive, or None for the value as a whole.
