@@ -261,15 +261,16 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         v
     }
 
-    /// The file's bytes, read without the lock. A companion puts a `locked` store's file in place
-    /// through a handle that keeps the new file to itself for a moment after the rename, so a
-    /// sharing violation there is read again after short pauses (about 100 ms in all) before it
-    /// counts as "cannot be read now"; any other store reads once, as always.
+    /// The file's bytes, read without the lock. While a `locked` store's file is replaced by
+    /// another program, its name can lead nowhere for a moment (seen under heavy load), and a
+    /// companion keeps the new file to itself for a moment after the rename. So "not found" and a
+    /// sharing violation are read again after short pauses (about 100 ms in all) before they count;
+    /// any other store reads once, as always.
     fn read_now(&self) -> std::io::Result<Vec<u8>> {
         let mut pauses = [2u64, 4, 8, 16, 30, 40].into_iter();
         loop {
             match std::fs::read(&self.path) {
-                Err(e) if self.locked && e.raw_os_error() == Some(32) => match pauses.next() {
+                Err(e) if self.locked && matches!(e.raw_os_error(), Some(32 | 2)) => match pauses.next() {
                     Some(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
                     None => return Err(e),
                 },
