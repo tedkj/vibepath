@@ -4953,7 +4953,8 @@ fn write_mark(plans: &guard::OwnFolder, id: &str, state: &str, entry: u64) -> Re
 /// first), the plan's mark, User PATH read again (still `expected`, or nothing is written), written
 /// by the window's own write with the type given, read back, the outcome in one more
 /// `update_locked`. A refusal before the pending entry is on disk is an `Err` (nothing changed).
-fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
+/// `own_copy`: the original value's .reg copy (its folder and name), when this made it.
+fn make_change(s: &Services, key: &str, c: Change, own_copy: &mut Option<(guard::OwnFolder, String)>) -> Result<Made, Failure> {
     if !s.route.writes {
         return Err(Failure::refused("This development build changes User PATH only in its live-check stand-in, so nothing was changed.", "dev_seam"));
     }
@@ -4978,7 +4979,8 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
         let name = crate::journal::original_name(hive, parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let dir = guard::own_folder(&s.paths.local_data, &[], true).map_err(|r| Failure::refused(format!("The copy of the original {which} PATH could not be saved, so nothing was changed."), "original_copy").with_detail(r.word()))?;
         match dir.write(&name, &crate::regfile::export(hive, orig), false) {
-            Ok(()) | Err(guard::AtError::Exists) => {}
+            Ok(()) => *own_copy = Some((dir, name)),
+            Err(guard::AtError::Exists) => {}
             Err(e) => {
                 let detail = if let guard::AtError::Io(io) = &e { core::os_words(io) } else { e.word().to_string() };
                 return Err(Failure::new("io", format!("The copy of the original {which} PATH could not be saved, so nothing was changed.")).with_state("original_copy").with_path(&s.paths.local_data.join(&name)).with_detail(detail));
@@ -5121,6 +5123,17 @@ fn make_change(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
         let _ = write_mark(plans, plan, "done", id);
     }
     Ok(Made::Done(id))
+}
+
+/// `make_change`; the original value's .reg copy it made itself goes again when nothing was changed,
+/// as the window's does, and one that was there before is never touched.
+fn change_path(s: &Services, key: &str, c: Change) -> Result<Made, Failure> {
+    let mut own_copy = None;
+    let made = make_change(s, key, c, &mut own_copy);
+    if let (Some((dir, name)), Err(_) | Ok(Made::NotDone(..))) = (&own_copy, &made) {
+        let _ = guard::delete_at(dir.held(), std::ffi::OsStr::new(name));
+    }
+    made
 }
 
 /// The document of a change made (or not) by apply or undo: `key` names its object (`applied`,
@@ -5309,7 +5322,7 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
         let change = crate::editor::summary(&wk.diff);
         // A restore is a new change, as the window's Restore this version is (`undoes` stays for
         // an Undo; the restored entry's id is in the note).
-        let made = make_change(s, &key, Change { hive, record: None, expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), binding, requires_done: None })?;
+        let made = change_path(s, &key, Change { hive, record: None, expected: wk.before.value().cloned(), new: Some(wk.after.clone()), undoes: None, note, plan: Some((&plans, id)), binding, requires_done: None })?;
         Ok(made_doc(s, hive, made, "applied", vec![("plan", J::from(id)), ("hive", J::from(crate::journal::hive_key(hive)))], &change))
     })();
     match r {
@@ -5418,7 +5431,7 @@ fn undo_cmd(id: u64, s: &Services) -> Outcome<J> {
         }
         let what = format!("went back from change {id}");
         let record = if hive == Hive::Machine { crate::journal::record_id(&e) } else { None };
-        let made = make_change(s, &key, Change { hive, record, expected: now.value().cloned(), new, undoes: Some(id), note: format!("{NOTE} undo ({})", s.route.name), plan: None, binding: None, requires_done: Some(id) })?;
+        let made = change_path(s, &key, Change { hive, record, expected: now.value().cloned(), new, undoes: Some(id), note: format!("{NOTE} undo ({})", s.route.name), plan: None, binding: None, requires_done: Some(id) })?;
         Ok(made_doc(s, hive, made, "undone", vec![("entry", J::from(id))], &what))
     })();
     match r {

@@ -58,6 +58,9 @@ pub trait System: Send + Sync {
     /// `new_only` and a copy is there that is not cut short (left as it is); a copy cut short is
     /// set aside, never over another, and written again.
     fn write_file(&self, path: &std::path::Path, bytes: &[u8], new_only: bool) -> Result<bool, String>;
+    /// Remove the original .reg copy an Apply that changed nothing had just made (`write_file`
+    /// answered Ok(true)). Nothing where no such copy is ever written.
+    fn remove_new_copy(&self, _path: &std::path::Path) {}
     /// Wait (the 2 s before Explorer is asked); the fake does not.
     fn pause(&self, ms: u64);
 }
@@ -148,6 +151,9 @@ impl System for Real {
         } else {
             crate::prefs::write_atomic(path, bytes).map(|_| true).map_err(|e| e.to_string())
         }
+    }
+    fn remove_new_copy(&self, path: &std::path::Path) {
+        let _ = std::fs::remove_file(path);
     }
     fn pause(&self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));

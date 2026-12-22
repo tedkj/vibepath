@@ -3570,8 +3570,21 @@ fn not_written(sys: &dyn System, hive: Hive, new: &[u16]) -> Option<helper::Reas
     }
 }
 
-/// Steps 1-6 as numbered below, on a worker.
+/// One change, on a worker. The original .reg copy it made itself goes again when it ends with
+/// nothing changed (declined, refused, failed), so the next Apply saves the PATH as it is then; one
+/// that was there before is never touched.
 pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool) -> Applied {
+    let mut new_copy = None;
+    let out = apply_steps(sys, store, jkey, local, job, hwnd, stop, &mut new_copy);
+    if let (Some(copy), Applied::NotDone { .. } | Applied::ChangedSince { .. }) = (&new_copy, &out) {
+        sys.remove_new_copy(copy);
+    }
+    out
+}
+
+/// Steps 1-6 as numbered below; `new_copy`: the original .reg copy, when this made it.
+#[allow(clippy::too_many_arguments)]
+fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool, new_copy: &mut Option<PathBuf>) -> Applied {
     let hive = job.hive;
     // User PATH meets the rules the helper holds Machine PATH to (the same validator and words),
     // and a Machine PATH the helper always refuses is refused here, before Windows asks for
@@ -3605,8 +3618,9 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
     // 3. The first change on this PC: the original value as a .reg copy, never overwritten.
     if let (Some(dir), Some(orig)) = (local, job.expected.as_ref()) {
         let name = journal::original_name(hive, jkey.split('|').next().unwrap_or(""), jkey.split('|').nth(1).unwrap_or(""));
-        if let Err(why) = sys.write_file(&dir.join(&name), &crate::regfile::export(hive, orig), true) {
-            return Applied::NotDone { hive, why: format!("the copy of the original {} PATH ({name}) could not be saved ({why}), so nothing was changed.", hive.word()), state: "refused" };
+        match sys.write_file(&dir.join(&name), &crate::regfile::export(hive, orig), true) {
+            Ok(made) => *new_copy = made.then(|| dir.join(&name)),
+            Err(why) => return Applied::NotDone { hive, why: format!("the copy of the original {} PATH ({name}) could not be saved ({why}), so nothing was changed.", hive.word()), state: "refused" },
         }
     }
     // 2. The journal entry, pending. The file is read first as before (a garbled one is noted for

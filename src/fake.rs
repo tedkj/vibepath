@@ -484,6 +484,9 @@ impl crate::system::System for FakeSystem {
             Ok(true)
         })
     }
+    fn remove_new_copy(&self, path: &std::path::Path) {
+        self.with(|pc| pc.files_written.retain(|(p, _)| p != path));
+    }
     fn pause(&self, _ms: u64) {}
 }
 
