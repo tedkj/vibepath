@@ -71,7 +71,7 @@ export component PreviewDialog {
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            Button { text: "Cancel"; kind: ButtonKind.secondary; clicked => { root.cancelled(); } }
+            Button { text: "Cancel"; kind: ButtonKind.secondary; enabled: !root.p.busy; clicked => { root.cancelled(); } }
             Button {
                 text: root.p.busy ? "Applying…" : root.p.apply;
                 icon: root.p.admin ? AppIcons.shield : "";

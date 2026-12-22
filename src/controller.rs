@@ -1145,6 +1145,8 @@ impl App {
                 }
                 self.tell_garbled();
                 self.applied(outcome);
+                // A Preview still open (of the other PATH, an Undo's) has its buttons back.
+                self.render_preview();
             }
             Msg::Broadcasted { explorer } => {
                 match explorer {
@@ -1754,7 +1756,12 @@ impl App {
         self.read_path();
     }
 
+    /// Cancel and Escape. Nothing while a change is being applied: it could not be cancelled, and
+    /// edits made in the editor under the Preview would go when it lands.
     fn close_preview(&self) {
+        if self.st.borrow().applying {
+            return;
+        }
         if let Some(ui) = self.ui() {
             ui.set_preview_open(false);
         }
