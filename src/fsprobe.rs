@@ -200,8 +200,8 @@ impl Lookup for RealFs {
                 env::Read::Value(p) if !p.raw.is_empty() => Some(env::sys::expand(&p.raw)),
                 _ => None,
             };
-            let missing = matches!(attributes(&target), Ok(None));
-            out.push(AppPath { hive, target, extra_path: extra, missing });
+            let there = attributes(&target);
+            out.push(AppPath { hive, target, extra_path: extra, missing: there == Ok(None), unchecked: there.is_err() });
         }
         out
     }

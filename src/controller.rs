@@ -2648,7 +2648,7 @@ fn winner_words(res: &Resolution, aliases: &HashMap<String, Result<crate::alias:
         Found::NotChecked { .. } => "not checked".into(),
     };
     if res.uncertain {
-        t.push_str(" (a folder before it was not checked)");
+        t.push_str(if matches!(r.found, Found::AppPath(_)) { " (its file could not be checked)" } else { " (a folder before it was not checked)" });
     }
     t
 }
@@ -3246,8 +3246,8 @@ fn match_row(x: &resolve::Row, winner: bool, aliases: &HashMap<String, Result<cr
         Found::AppPath(a) => {
             let title = middle(&shown(&a.target, 2000), 110);
             let src = resolve::step_source(&x.found);
-            let what = if a.missing { "missing: the file is not there, the Run box goes on past it".to_string() } else { tail.clone() };
-            row(number.clone(), title.clone(), format!("{src} · {what}"), String::new(), if a.missing { 3 } else if winner { 6 } else { 2 }, true, format!("{number} {title}, {src}, {what}"))
+            let what = if a.missing { "missing: the file is not there, the Run box goes on past it".to_string() } else if a.unchecked && winner { "its file could not be checked: if it is gone, the Run box goes on past it".to_string() } else { tail.clone() };
+            row(number.clone(), title.clone(), format!("{src} · {what}"), String::new(), if a.missing { 3 } else if a.unchecked && winner { 5 } else if winner { 6 } else { 2 }, true, format!("{number} {title}, {src}, {what}"))
         }
         Found::NotChecked { dir, source, reason } => {
             let title = middle(&shown(dir, 2000), 110);

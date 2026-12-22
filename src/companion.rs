@@ -300,7 +300,7 @@ const WHICH: Cmd = Cmd {
         core::private(WHICH_PRIVATE),
     ],
     examples: &["which python", "which git --shell cmd --details", "which node --context self", "which python --context 4120 --started 2026-11-24T13:40:00.123+01:00", "which .\\build.cmd --context self --out which.json"],
-    result: "summary (kinds, counts and PATH positions; the command as typed cut to 60 characters, never a path), command (as typed), kind (name | path), context { kind (new | self | process), pid, started, name (the process's exe name), cwd (the current folder the search starts from; null when unknown), state (of context_state_values: read; anything else: not read, so shells is empty), stale (self only: { missing, extra } counts when this environment's PATH is older than the registry's, else null) }, pathext [ the extensions used (the first 50) ], pathext_total, shells [ { shell (of shell_values), winner (the number of the match that runs; null: none found), judged (complete | partial: a folder before the winner, or any folder when nothing won, was not looked in), not_looked_in (how many folders), matches [ { number (1 runs; 0 for a folder not looked in), found (of found_values), path (the file; an App Paths entry's target; a folder not looked in), lossy, hidden (app_path with --private, when its value is no plain path to a file that is there: how many values in it are hidden), source (of source_values), entry ({ hive (machine | user | null: not in the registry now), index (in its hive), position (in this PATH) } for source path_entry, else null), entry_typed (the entry as stored, when it differs from its expansion), extension_added, kind (of kind_values), alias { kind (of alias_values), package, target }, ps_kind (of ps_kind_values) with name and target (a PowerShell command and its module or the command an alias stands for), missing (app_path: the file is not there; the Run box goes past it), judged (app_path: false when its target is off this PC and was not looked at), extra_path and extra_path_total (app_path, with --details: the entries the Run box adds to its PATH, the first 50), shadowed_by (1, or null for the winner and rows that are no match), why (of why_values), reason and detail (not_checked: of reason_values, and Windows' words), details (files, with --details: { read, not_read (of not_read_values), detail and code (Windows' words and error code when the file could not be read), arch, file_version, product, company, size, modified, signature (of signature_values), signer, catalog, revocation_checked (false: Windows' cache had no revocation answer), shim, runs_through, changed (true: the file was written, renamed, replaced or deleted while its signature was checked; signature is then unknown) }) } ], matches_total, more, notes [ of notes_values ] } ], suggested_fix (when the Microsoft Store's Python stub wins in cmd over a real Python found later through User PATH: { move (the real Python's User PATH entry as stored), before (the stub's entry) }: the change VibePath's window's Prepare the fix makes; else null), withheld.",
+    result: "summary (kinds, counts and PATH positions; the command as typed cut to 60 characters, never a path), command (as typed), kind (name | path), context { kind (new | self | process), pid, started, name (the process's exe name), cwd (the current folder the search starts from; null when unknown), state (of context_state_values: read; anything else: not read, so shells is empty), stale (self only: { missing, extra } counts when this environment's PATH is older than the registry's, else null) }, pathext [ the extensions used (the first 50) ], pathext_total, shells [ { shell (of shell_values), winner (the number of the match that runs; null: none found), judged (complete | partial: a folder before the winner, or any folder when nothing won, was not looked in, or the winner is an App Paths entry whose file was not looked at), not_looked_in (how many folders), matches [ { number (1 runs; 0 for a folder not looked in), found (of found_values), path (the file; an App Paths entry's target; a folder not looked in), lossy, hidden (app_path with --private, when its value is no plain path to a file that is there: how many values in it are hidden), source (of source_values), entry ({ hive (machine | user | null: not in the registry now), index (in its hive), position (in this PATH) } for source path_entry, else null), entry_typed (the entry as stored, when it differs from its expansion), extension_added, kind (of kind_values), alias { kind (of alias_values), package, target }, ps_kind (of ps_kind_values) with name and target (a PowerShell command and its module or the command an alias stands for), missing (app_path: the file is not there; the Run box goes past it), judged (app_path: false when its target is off this PC and was not looked at), extra_path and extra_path_total (app_path, with --details: the entries the Run box adds to its PATH, the first 50), shadowed_by (1, or null for the winner and rows that are no match), why (of why_values), reason and detail (not_checked: of reason_values, and Windows' words), details (files, with --details: { read, not_read (of not_read_values), detail and code (Windows' words and error code when the file could not be read), arch, file_version, product, company, size, modified, signature (of signature_values), signer, catalog, revocation_checked (false: Windows' cache had no revocation answer), shim, runs_through, changed (true: the file was written, renamed, replaced or deleted while its signature was checked; signature is then unknown) }) } ], matches_total, more, notes [ of notes_values ] } ], suggested_fix (when the Microsoft Store's Python stub wins in cmd over a real Python found later through User PATH: { move (the real Python's User PATH entry as stored), before (the stub's entry) }: the change VibePath's window's Prepare the fix makes; else null), withheld.",
     notes: &[
         "A folder that is on another machine (a share, a mapped network drive, or any drive that is not one of this PC's own disks), behind a symbolic link or a junction leading to any of those, a device path, or with a part whose name ends in a dot or a space is never looked in: it is listed as found not_checked with its reason, and judged says partial when it comes before the winner (or when nothing won): a half answer, not a refusal.",
         "The calling program's own folder comes first for a program starting a name: with --context <pid> it is that process's exe's folder; otherwise it depends on the program and is not looked in.",
@@ -915,7 +915,7 @@ impl Lookup for PcFs {
 pub fn app_path_entry(hive: Hive, default: &[u16], path: Option<&[u16]>) -> Option<AppPath> {
     let target = crate::fsprobe::strip_quotes(&env::sys::expand(default));
     let extra = path.filter(|p| !p.is_empty()).map(env::sys::expand);
-    (!target.is_empty()).then_some(AppPath { hive, target, extra_path: extra, missing: false })
+    (!target.is_empty()).then_some(AppPath { hive, target, extra_path: extra, missing: false, unchecked: false })
 }
 
 impl System for ThisPc {
@@ -1027,12 +1027,11 @@ impl System for ThisPc {
 /// The resolver's file system through `Reader`: a folder is looked in only once `Judge` took it,
 /// and each candidate is probed on its own verbatim `Checked` form, which must lie in that very
 /// folder; a folder refused answers the judge's word, which the resolver lists as a folder not
-/// looked in. An App Paths target is judged and probed the same way, or remembered as not judged.
+/// looked in. An App Paths target is judged and probed the same way, or marked as not looked at.
 struct Look {
     pc: Arc<dyn System>,
     judge: Judge,
     file: FileFn,
-    unjudged: Mutex<Vec<W>>,
 }
 
 impl Look {
@@ -1063,10 +1062,7 @@ impl Lookup for Look {
         for a in found.iter_mut() {
             match self.judge.check(&a.target).ok().and_then(|c| (self.file)(&verbatim_units(&c)).ok()) {
                 Some(p) => a.missing = !matches!(p, crate::resolve::Probe::File { .. }),
-                None => {
-                    a.missing = false;
-                    self.unjudged.lock().unwrap_or_else(|e| e.into_inner()).push(a.target.clone());
-                }
+                None => (a.missing, a.unchecked) = (false, true),
             }
         }
         found
@@ -1088,12 +1084,8 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(pc: Arc<dyn System>, judge: Judge, file: FileFn, may_read: MayRead) -> Reader {
-        let look = Look { pc: pc.clone(), judge: judge.clone(), file, unjudged: Mutex::new(Vec::new()) };
+        let look = Look { pc: pc.clone(), judge: judge.clone(), file };
         Reader { pc, judge, may_read, look, envs: Mutex::new(HashMap::new()) }
-    }
-
-    fn unjudged(&self, target: &[u16]) -> bool {
-        self.look.unjudged.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| wide::eq_ic(t, target))
     }
 }
 
@@ -2285,7 +2277,7 @@ fn suggested_fix(res: &Resolution, r: &Resolved) -> Option<(W, W)> {
 }
 
 /// One row of a resolution as `which` lists it.
-fn match_row(x: &crate::resolve::Row, winner: Option<&Found>, r: &Resolved, reader: &Reader, sh: &Shown, details: Option<&DetailsFn>) -> J {
+fn match_row(x: &crate::resolve::Row, winner: Option<&Found>, r: &Resolved, sh: &Shown, details: Option<&DetailsFn>) -> J {
     let mut o = obj! { "number" => x.number, "found" => match &x.found {
         Found::File { .. } => "file",
         Found::Builtin => "builtin",
@@ -2334,8 +2326,7 @@ fn match_row(x: &crate::resolve::Row, winner: Option<&Found>, r: &Resolved, read
             o.set("target", (!c.target.is_empty()).then(|| c.target.clone()));
         }
         Found::AppPath(a) => {
-            let unjudged = reader.unjudged(&a.target);
-            let (text, lossy, cut, hidden) = app_path_shown(a, unjudged, sh);
+            let (text, lossy, cut, hidden) = app_path_shown(a, a.unchecked, sh);
             put_path(&mut o, "path", (text, lossy, cut));
             if let Some(n) = hidden {
                 o.set("hidden", n);
@@ -2343,7 +2334,7 @@ fn match_row(x: &crate::resolve::Row, winner: Option<&Found>, r: &Resolved, read
             o.set("source", "app_paths");
             o.set("hive", if a.hive == Hive::Machine { "machine" } else { "user" });
             o.set("missing", a.missing);
-            o.set("judged", !unjudged);
+            o.set("judged", !a.unchecked);
             if details.is_some() {
                 let extra = a.extra_path.as_ref().map(|p| env::entries(p)).unwrap_or_default();
                 o.set("extra_path", a.extra_path.as_ref().map(|_| J::Arr(extra.iter().take(LIST_MAX).map(|e| J::from(sh.entry(e, false).0)).collect())));
@@ -2489,7 +2480,7 @@ fn which(l: &Which, s: &Services) -> Result<J, Failure> {
     for shell in &l.shells {
         let res = &resolved.per[shell.index()];
         let winner = res.winner_row().map(|w| &w.found);
-        let mut rows: Vec<J> = res.rows.iter().map(|x| match_row(x, winner, &resolved, &reader, &sh, details)).collect();
+        let mut rows: Vec<J> = res.rows.iter().map(|x| match_row(x, winner, &resolved, &sh, details)).collect();
         let total = rows.len();
         rows.truncate(ROWS_MAX);
         let mut notes: Vec<&str> = res.notes.iter().map(|n| note_code(n)).collect();
@@ -2515,7 +2506,10 @@ fn which(l: &Which, s: &Services) -> Result<J, Failure> {
             Some(wr) => format!("{title} runs {} (1 of {}).", winner_words(wr, &resolved.aliases), res.matches()),
             None => format!("{title} finds nothing by that name."),
         };
-        if res.uncertain
+        if res.uncertain && matches!(res.winner_row().map(|r| &r.found), Some(Found::AppPath(a)) if a.unchecked) {
+            part.pop();
+            part.push_str(", but its file was not looked at: if it is gone, the Run box goes on past it.");
+        } else if res.uncertain
             && let Some(at) = first_unjudged(res)
         {
             part.pop();

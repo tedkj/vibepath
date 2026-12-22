@@ -138,6 +138,9 @@ pub struct AppPath {
     pub extra_path: Option<W>,
     /// The target file is not there.
     pub missing: bool,
+    /// The target was not looked at, or could not be: whether it is there is not known (gone, the
+    /// Run box would go on past it).
+    pub unchecked: bool,
 }
 
 /// What the resolver asks of the system.
@@ -247,7 +250,8 @@ pub struct Resolution {
     pub notes: Vec<String>,
     /// The winner's row index.
     pub winner: Option<usize>,
-    /// A folder before the winner (or anywhere, with no winner) was not checked.
+    /// A folder before the winner (or anywhere, with no winner) was not checked, or the winner is
+    /// an App Paths entry whose file was not.
     pub uncertain: bool,
 }
 
@@ -628,10 +632,9 @@ fn finish(shell: Shell, mut rows: Vec<Row>, notes: Vec<String>) -> Resolution {
         }
     }
     let winner = rows.iter().position(|r| r.number == 1);
-    let uncertain = match winner {
-        Some(wi) => rows[..wi].iter().any(|r| matches!(r.found, Found::NotChecked { .. })),
-        None => rows.iter().any(|r| matches!(r.found, Found::NotChecked { .. })),
-    };
+    // An App Paths entry whose file was not looked at is a match, but not a sure one.
+    let unsure = |r: &Row| matches!(r.found, Found::NotChecked { .. } | Found::AppPath(AppPath { unchecked: true, .. }));
+    let uncertain = rows[..winner.map_or(rows.len(), |wi| wi + 1)].iter().any(unsure);
     if let Some(wi) = winner {
         let wf = rows[wi].found.clone();
         for (i, r) in rows.iter_mut().enumerate() {
