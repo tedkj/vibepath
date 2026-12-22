@@ -1677,6 +1677,15 @@ impl App {
                 let purpose = self.st.borrow().entry_purpose;
                 let mut st = self.st.borrow_mut();
                 let sel = st.editor_sel;
+                // A Tidy or a PATH read that landed while the dialog was open can have moved the
+                // entries: only the one the dialog was opened on is saved over.
+                if let (Some(EntryPurpose::Edit(i)), Some(e)) = (purpose, st.editor.as_ref())
+                    && e.entries.get(i).map(|x| wide::lossy(x)).as_ref() != Some(&st.entry_first)
+                {
+                    drop(st);
+                    ui.set_entry_problem(s("The list changed while this was open, and this entry is no longer where it was. Cancel, then edit it again."));
+                    return;
+                }
                 if let Some(e) = st.editor.as_mut() {
                     match purpose {
                         Some(EntryPurpose::Edit(i)) => {
