@@ -191,7 +191,7 @@ fn cmd_view(rows: &[(Entry, Option<Facts>)], machine: &Read, user: &Read) -> Cmd
 }
 
 fn absolute(p: &[u16]) -> bool {
-    let t = env::norm(p);
+    let t = crate::fsprobe::searched(p);
     (t.len() >= 3 && t[1] == wide::COLON && t[2] == wide::BACKSLASH) || (t.len() >= 2 && t[0] == wide::BACKSLASH && t[1] == wide::BACKSLASH)
 }
 
@@ -448,6 +448,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 fn drive_letter(p: &[u16]) -> String {
-    let s = wide::lossy(p);
+    let s = wide::lossy(&crate::fsprobe::searched(p));
     s.get(..2).unwrap_or("").to_string()
 }

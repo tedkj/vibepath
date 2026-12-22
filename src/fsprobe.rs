@@ -329,18 +329,29 @@ fn is_absolute(p: &[u16]) -> bool {
     (b.len() >= 3 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) || s.starts_with(r"\\") || s.starts_with("//")
 }
 
+/// The folder cmd searches for an expanded entry: every quote removed, then `env::norm` (outer
+/// spaces trimmed). What an entry is judged and looked at as.
+pub fn searched(expanded: &[u16]) -> W {
+    env::norm(&expanded.iter().copied().filter(|&u| u != wide::QUOTE).collect::<W>())
+}
+
 fn facts_now(expanded: &[u16], machine: bool) -> Facts {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
-    let drive = drive_of(expanded);
+    let p = searched(expanded);
+    let drive = drive_of(&p);
     let mut f = Facts { open_to_all: false, state: State::NotLooked, drive, id: None, writable: None, creatable: None, relinkable: None };
-    if !is_absolute(expanded) {
+    if !is_absolute(&p) {
+        return f;
+    }
+    // A quote left open: with a `;` in a folder's name this is only a piece of that folder.
+    if !expanded.iter().filter(|&&u| u == wide::QUOTE).count().is_multiple_of(2) {
+        f.state = State::Unknown("a quote in it is left open, so cmd reads it together with what follows".into());
         return f;
     }
     if drive == Drive::NoDrive {
         f.state = State::NoDrive;
         return f;
     }
-    let p = env::norm(expanded);
     f.state = match attributes(&p) {
         Ok(Some(a)) if a & FILE_ATTRIBUTE_DIRECTORY != 0 => State::Folder,
         Ok(Some(_)) => State::IsFile,
@@ -351,7 +362,9 @@ fn facts_now(expanded: &[u16], machine: bool) -> Facts {
         Err(e) => State::Unknown(e),
     };
     if f.state == State::Folder {
-        f.id = folder_id(&p);
+        // Only for an entry every shell reads as it is written: one that only cmd takes for this
+        // folder must not make the plain entry of the same folder a repeat.
+        f.id = if is_absolute(expanded) && !expanded.contains(&wide::QUOTE) { folder_id(&p) } else { None };
         if machine {
             f.writable = crate::acl::user_can_add(&p).ok();
             f.relinkable = Some(swappable(&p));
@@ -396,10 +409,11 @@ pub fn not_there_state(parent: Result<Option<u32>, String>) -> State {
 
 /// The facts for one expanded entry; a network or mapped one gets `SHARE_WAIT`.
 pub fn facts(expanded: &[u16], machine: bool) -> Facts {
-    if !needs_timer(expanded) || !is_absolute(expanded) {
+    let p = searched(expanded);
+    if !needs_timer(&p) || !is_absolute(&p) {
         return facts_now(expanded, machine);
     }
-    let drive = drive_of(expanded);
+    let drive = drive_of(&p);
     let e = expanded.to_vec();
     timed(SHARE_WAIT, move || facts_now(&e, machine)).unwrap_or(Facts {
         state: State::Unknown(format!("the share did not answer in {} s", SHARE_WAIT.as_secs())),
