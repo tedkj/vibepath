@@ -3659,6 +3659,13 @@ fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Opti
     let mut record = None;
     match hive {
         Hive::User => {
+            // Saving the backup and journal can take time. Check again at the write,
+            // including the registry type and any text hidden after the first NUL.
+            let again = sys.read(hive, "Path");
+            if again != now || (matches!(again, env::Read::Value(_)) && sys.path_holds_more(hive)) {
+                finish("refused", "User PATH changed while the change was being saved.".into());
+                return Applied::ChangedSince { hive, now: again };
+            }
             let r = if job.delete { sys.delete_user_path() } else { sys.write_user_path(&job.new, job.kind) };
             if let Err(code) = r {
                 let why = format!("User PATH could not be written ({}).", crate::host::code_words(code));
