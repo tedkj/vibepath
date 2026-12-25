@@ -36,20 +36,30 @@ fn powershell_tables() {
                 _ => panic!("unrecognized command kind in {file}: {line}"),
             };
             assert!(!name.is_empty() && fields.next().is_none(), "{file}: {line}");
-            keys.push((name.to_ascii_lowercase(), priority));
-            rows.push([name, kind, target].map(|field| {
+            // Preserve the original order within each command kind. A short range
+            // of candidates costs less than comparing long common prefixes repeatedly.
+            let bucket = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b.to_ascii_lowercase()))) % 512;
+            keys.push((bucket, priority));
+            let [a, b] = [name, target].map(|field| {
                 *ids.entry(field.to_owned()).or_insert_with(|| {
                     let id = u16::try_from(ends.len() - 1).expect("too many PowerShell fields");
                     text.push_str(field);
                     ends.push(u16::try_from(text.len()).expect("PowerShell text grew past 64 KiB"));
                     id
                 })
-            }));
+            });
+            let [n0, n1] = a.to_le_bytes();
+            let [t0, t1] = b.to_le_bytes();
+            rows.push([n0, n1, t0, t1, priority]);
         }
         let mut order: Vec<_> = (0..u16::try_from(rows.len()).unwrap()).collect();
-        order.sort_by_key(|&i| &keys[i as usize]);
-        let data: Vec<_> = rows.into_iter().flatten().flat_map(u16::to_le_bytes).collect();
-        std::fs::write(dir.join(format!("{table}.rows")), data).unwrap();
+        order.sort_by_key(|&i| keys[i as usize]);
+        let starts: Vec<_> = (0..=512).flat_map(|bucket| {
+            let at = order.partition_point(|&i| keys[i as usize].0 < bucket);
+            u16::try_from(at).unwrap().to_le_bytes()
+        }).collect();
+        std::fs::write(dir.join(format!("{table}.starts")), starts).unwrap();
+        std::fs::write(dir.join(format!("{table}.rows")), rows.as_flattened()).unwrap();
         let indexes: Vec<_> = order.into_iter().flat_map(u16::to_le_bytes).collect();
         std::fs::write(dir.join(format!("{table}.order")), indexes).unwrap();
     }

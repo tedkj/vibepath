@@ -111,7 +111,8 @@ pub fn parse_ps_table(text: &str) -> Vec<PsCommand> {
 // The two versions share the command names and targets. The program only allocates
 // strings for actual hits, even when it checks both shells.
 struct Commands {
-    rows: &'static [[u8; 6]],
+    rows: &'static [[u8; 5]],
+    starts: &'static [[u8; 2]],
     order: &'static [[u8; 2]],
 }
 
@@ -120,10 +121,12 @@ struct Commands {
 static PS_TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/commands.txt"));
 static PS_OFFSETS: &[[u8; 2]] = include_bytes!(concat!(env!("OUT_DIR"), "/offsets.bin")).as_chunks().0;
 static PS7: Commands = Commands {
+    starts: include_bytes!(concat!(env!("OUT_DIR"), "/PS7.starts")).as_chunks().0,
     rows: include_bytes!(concat!(env!("OUT_DIR"), "/PS7.rows")).as_chunks().0,
     order: include_bytes!(concat!(env!("OUT_DIR"), "/PS7.order")).as_chunks().0,
 };
 static PS51: Commands = Commands {
+    starts: include_bytes!(concat!(env!("OUT_DIR"), "/PS51.starts")).as_chunks().0,
     rows: include_bytes!(concat!(env!("OUT_DIR"), "/PS51.rows")).as_chunks().0,
     order: include_bytes!(concat!(env!("OUT_DIR"), "/PS51.order")).as_chunks().0,
 };
@@ -137,23 +140,23 @@ fn field(id: [u8; 2]) -> &'static str {
     &PS_TEXT[index(PS_OFFSETS[i])..index(PS_OFFSETS[i + 1])]
 }
 
-fn command([a, b, c, d, e, f]: [u8; 6]) -> PsCommand {
-    PsCommand { name: field([a, b]).into(), kind: field([c, d]).into(), target: field([e, f]).into() }
+fn command([a, b, c, d, kind]: [u8; 5]) -> PsCommand {
+    PsCommand { name: field([a, b]).into(), kind: ["Alias", "Function", "Cmdlet"][usize::from(kind)].into(), target: field([c, d]).into() }
 }
 
 impl Commands {
     fn matching(&self, name: &str, units: usize) -> impl Iterator<Item = PsCommand> {
-        let row_name = |i| {
-            let [a, b, ..] = self.rows[index(i)];
-            field([a, b])
-        };
-        let begin = self.order.partition_point(|&i| {
-            row_name(i).as_bytes().iter().map(u8::to_ascii_lowercase).cmp(name.as_bytes().iter().map(u8::to_ascii_lowercase)).is_lt()
-        });
-        self.order[begin..].iter().copied()
-            .take_while(move |&i| row_name(i).eq_ignore_ascii_case(name))
-            .filter(move |&i| row_name(i).encode_utf16().count() == units)
-            .map(|i| command(self.rows[index(i)]))
+        // The build groups names by this same ASCII fold. Always compare the actual
+        // spelling as several commands can share a bucket.
+        let hash = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b.to_ascii_lowercase())));
+        let bucket = hash as usize % (self.starts.len() - 1);
+        let range = index(self.starts[bucket])..index(self.starts[bucket + 1]);
+        self.order[range].iter().map(|&i| self.rows[index(i)])
+            .filter(move |&[a, b, ..]| {
+                let candidate = field([a, b]);
+                candidate.eq_ignore_ascii_case(name) && candidate.encode_utf16().count() == units
+            })
+            .map(command)
     }
 }
 

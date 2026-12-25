@@ -225,7 +225,20 @@ pub fn norm(entry: &[u16]) -> W {
 
 /// Two expanded entries are the same text (section 5, before identity).
 pub fn same(a: &[u16], b: &[u16]) -> bool {
-    eq_ic(&norm(a), &norm(b))
+    // Ordinary entries are compared many times when checking for duplicates.
+    // Leave any spelling that may need normalization to the full parser.
+    fn comparable(s: &[u16]) -> std::borrow::Cow<'_, [u16]> {
+        let space = u16::from(b' ');
+        if s.first() == Some(&space) || s.last() == Some(&space) || s.last() == Some(&BACKSLASH)
+            || s.iter().any(|&c| matches!(c, DOT | SLASH | QUOTE))
+            || s.windows(2).any(|p| p == [BACKSLASH, BACKSLASH])
+        {
+            std::borrow::Cow::Owned(norm(s))
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
+    }
+    eq_ic(&comparable(a), &comparable(b))
 }
 
 /// Where an entry of a context's PATH came from: "Machine PATH #4", "User PATH #2", or, for one
