@@ -399,7 +399,7 @@ const APPLY: Cmd = Cmd {
     purpose: "Make a saved User PATH plan so (the window's Apply): User PATH read again, every rule of the plan checked again, the change journaled before it is made, written, read back, journaled as done, then the message that the environment changed sent (as the window does, within broadcast's cool-down).",
     args: &[PLAN_ID],
     examples: &["apply 001792740000123-04120"],
-    result: "summary (what was changed, or that nothing was), applied { plan, hive (user | machine), entry (the journal's id for this change), undo (the id undo takes; null when not done or when the change's record could not be finished), state (of made_state_values: partial is a change made whose record stays pending), reason (of made_reason_values; null when done; refused: the administrator step's own rules said no, detail says why), sha256 (of that PATH now) }, broadcast { sent, state (of broadcast_state_values), explorer_has_new_path, next_at }. When the change was not made after its record was written (the PATH changed at that moment, or the write failed), the journal says so too.",
+    result: "summary (what was changed, or that nothing was), applied { plan, hive (user | machine), entry (the journal's id for this change), undo (the id undo takes; null when not done or when the change's record could not be finished), state (of made_state_values: partial means the write succeeded but its value or final journal entry could not be confirmed), reason (of made_reason_values; null when done; refused: the administrator step's own rules said no, detail says why), sha256 (of that PATH now) }, broadcast { sent, state (of broadcast_state_values), explorer_has_new_path, next_at }. When the change was not made after its record was written (the PATH changed at that moment, or the write failed), the journal says so too.",
     notes: &[
         "Refused, with nothing changed: a plan id that was never made or is over 30 days old (not_found); a plan applied already (applied: a plan is applied once; error.detail holds its journal entry), or used by an apply that did not change that PATH (spent: error.items holds its entry and outcome; make a new plan); a Machine PATH plan from a shell that is not elevated (needs_admin), or whose file is not exactly the one the elevated plan bound (plan_unbound), or that would add a folder off this PC's fixed disks or behind a link (machine_unsafe); a plan that is not ready, or whose rules no longer hold now (not_ready; error.items says which rows); the PATH not exactly the value the plan was made from, or a folder it adds no longer the very folder it judged (changed); the journal busy, damaged or not writable (the change is never made without its record on disk first).",
         "User PATH (HKCU\\Environment's Path) is written through the same write as the window's Apply. Machine PATH, from a shell you started as administrator only, is written by the window's own administrator step inside this process (its rules: the value read again, not empty, System32 in it; its undo record in HKLM\\SOFTWARE\\VibePath first; REG_EXPAND_SZ; read back). Nothing else in the registry; it never starts a program and never asks for administrator rights.",
@@ -4935,6 +4935,8 @@ enum Made {
     Done(u64),
     /// Not made, with the journal saying so (its entry id, the reason, Windows' words).
     NotDone(u64, &'static str, Option<String>),
+    /// The write succeeded but the value could not be checked. Keep the original copy.
+    Unverified(u64),
     /// Made, but its outcome could not be written: the entry stays pending (the next apply or
     /// undo settles it as done, by the value); `why` the journal's refusal word.
     Unrecorded(u64, &'static str),
@@ -5081,7 +5083,11 @@ fn make_change(s: &Services, key: &str, c: Change, own_copy: &mut Option<(guard:
                 let _ = finish("refused", r.words(), None, None);
                 return Ok(Made::NotDone(id, "refused", Some(r.words().to_string())));
             }
-            crate::helper::Answer::Failed(0, _) => {
+            crate::helper::Answer::Failed(0, None) => {
+                let _ = finish("pending", "Machine PATH was written but its value could not be confirmed", None, None);
+                return Ok(Made::Unverified(id));
+            }
+            crate::helper::Answer::Failed(0, Some(_)) => {
                 let _ = finish("failed", "Machine PATH read back differently: another program changed it at the same moment", None, None);
                 return Ok(Made::NotDone(id, "read_back", None));
             }
@@ -5105,6 +5111,10 @@ fn make_change(s: &Services, key: &str, c: Change, own_copy: &mut Option<(guard:
         }
         dev_pause("written");
         let back = s.pc.read(Hive::User, "Path");
+        if matches!(back, Read::Error(_)) {
+            let _ = finish("pending", "User PATH was written but could not be read back", None, None);
+            return Ok(Made::Unverified(id));
+        }
         let landed = match (&back, &c.new) {
             (Read::Value(v), Some(n)) => v == n,
             (Read::Missing, None) => true,
@@ -5173,6 +5183,16 @@ fn made_doc(s: &Services, hive: Hive, made: Made, key: &str, head: Vec<(&str, J)
                 f = f.with_detail(d);
             }
             (format!("{which} PATH was not changed: {what} was not made (journal entry {id} says so)."), Some(f), None)
+        }
+        Made::Unverified(id) => {
+            o.set(id_key, id);
+            if let Some(k) = undo_key {
+                o.set(k, J::Null);
+            }
+            o.set("state", "partial");
+            o.set("reason", "read_back");
+            let message = format!("Windows accepted the write to {which} PATH but its value could not be confirmed. Journal entry {id} stays pending.");
+            (message.clone(), Some(Failure::new("partial", message)), Some(obj! { "sent" => false, "state" => "not_finished", "explorer_has_new_path" => J::Null, "next_at" => J::Null }))
         }
         Made::Unrecorded(id, word) => {
             o.set(id_key, id);
@@ -5260,7 +5280,7 @@ fn apply_cmd(id: &str, s: &Services) -> Outcome<J> {
                         "unknown" => "unknown",
                         _ => "not_done",
                     };
-                    Failure::refused("This plan was used by an apply that did not change User PATH (the journal says so); a plan is used once: make a new plan.", "spent").with_detail(e.id.to_string()).with_items(vec![obj! { "entry" => e.id, "outcome" => outcome }])
+                    Failure::refused("This plan was used already. Check its journal entry and make a new plan.", "spent").with_detail(e.id.to_string()).with_items(vec![obj! { "entry" => e.id, "outcome" => outcome }])
                 }
                 Some(e) => Failure::refused("This plan was applied already: a plan is applied once. Make a new plan.", "applied").with_detail(e.id.to_string()),
                 None => match marked.flatten() {

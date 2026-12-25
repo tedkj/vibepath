@@ -3673,6 +3673,12 @@ fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Opti
                 return Applied::NotDone { hive, why, state: "failed" };
             }
             let back = sys.read(hive, "Path");
+            if matches!(back, env::Read::Error(_)) {
+                // Leave an ownerless pending entry so a later read can settle it.
+                let why = "Windows accepted the write but the new value could not be read.".to_string();
+                finish("pending", why.clone());
+                return Applied::Unknown { hive, why };
+            }
             let ok = if job.delete { matches!(back, env::Read::Missing) } else { matches!(&back, env::Read::Value(v) if v.kind == job.kind && v.raw == job.new) };
             if !ok {
                 let why = "User PATH read back differently: another program changed it at the same moment.".to_string();
@@ -3690,6 +3696,12 @@ fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Opti
                 Outcome::Answer(Answer::Refused(r, _)) => {
                     finish("refused", r.words().into());
                     return Applied::NotDone { hive, why: helper_refused(r), state: "refused" };
+                }
+                // Code zero means the write succeeded. No value could mean a failed read.
+                Outcome::Answer(Answer::Failed(0, None)) => {
+                    let why = "Windows accepted the write but the new value could not be confirmed.".to_string();
+                    finish("pending", why.clone());
+                    return Applied::Unknown { hive, why };
                 }
                 Outcome::Answer(Answer::Failed(code, _)) => {
                     let why = if code == 0 { "Machine PATH read back differently: another program changed it at the same moment.".to_string() } else { format!("Machine PATH could not be written ({}).", crate::host::code_words(code)) };
