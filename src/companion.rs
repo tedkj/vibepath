@@ -4844,10 +4844,8 @@ fn not_allowed_items(rows: &[RowOut]) -> Vec<J> {
     rows.iter().filter_map(|r| r.verdict.err().map(|why| obj! { "action" => r.draft.action, "entry" => wide::lossy(&r.draft.entry), "reason" => why })).collect()
 }
 
-/// The companion's lock for a change of User PATH (`companion\apply.lock`, held as itself by
-/// the held folder's handle, no sharing, gone when closed): one apply or undo at a time from
-/// VibePath-cli.exe, so a second one reads User PATH only once the first has written it (and is
-/// then `changed`), waited for at most `wait`.
+/// The window and the command line share `companion\apply.lock` while working with
+/// the first backup. A second command waits at most `wait` before giving up.
 fn change_lock(s: &Services) -> Result<(guard::OwnFolder, guard::Lock), Failure> {
     let dir = stamp_folder(s).map_err(|f| Failure { message: "VibePath's own data folder could not be used, so nothing was changed.".into(), ..f })?;
     let end = std::time::Instant::now() + s.wait;
@@ -4855,7 +4853,7 @@ fn change_lock(s: &Services) -> Result<(guard::OwnFolder, guard::Lock), Failure>
         match dir.lock("apply.lock") {
             Ok(l) => return Ok((dir, l)),
             Err(guard::AtError::Busy) if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another apply or undo of VibePath-cli.exe was running, so nothing was changed.").with_state("running")),
+            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another PATH change was in progress, so nothing was changed.").with_state("running")),
             Err(guard::AtError::Io(e)) => return Err(Failure::new("io", "VibePath's own data folder could not be used, so nothing was changed.").with_detail(core::os_words(&e))),
             Err(e) => return Err(Failure::refused("VibePath's own data folder could not be used, so nothing was changed.", "stamp_place").with_detail(e.word())),
         }

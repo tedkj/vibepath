@@ -3575,7 +3575,9 @@ fn not_written(sys: &dyn System, hive: Hive, new: &[u16]) -> Option<helper::Reas
 /// that was there before is never touched.
 pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool) -> Applied {
     let mut new_copy = None;
-    let out = apply_steps(sys, store, jkey, local, job, hwnd, stop, &mut new_copy);
+    // Keep the lock until any copy made for a change that did not happen is gone.
+    let mut change_lock = None;
+    let out = apply_steps(sys, store, jkey, local, job, hwnd, stop, &mut new_copy, &mut change_lock);
     if let (Some(copy), Applied::NotDone { .. } | Applied::ChangedSince { .. }) = (&new_copy, &out) {
         sys.remove_new_copy(copy);
     }
@@ -3584,7 +3586,7 @@ pub fn apply_job(sys: &dyn System, store: &journal::Store, jkey: &str, local: Op
 
 /// Steps 1-6 as numbered below; `new_copy`: the original .reg copy, when this made it.
 #[allow(clippy::too_many_arguments)]
-fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool, new_copy: &mut Option<PathBuf>) -> Applied {
+fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Option<&Path>, job: &ApplyJob, hwnd: isize, stop: &AtomicBool, new_copy: &mut Option<PathBuf>, change_lock: &mut Option<crate::store_lock::Held>) -> Applied {
     let hive = job.hive;
     // User PATH meets the rules the helper holds Machine PATH to (the same validator and words),
     // and a Machine PATH the helper always refuses is refused here, before Windows asks for
@@ -3617,6 +3619,16 @@ fn apply_steps(sys: &dyn System, store: &journal::Store, jkey: &str, local: Opti
     // as announced at start.)
     // 3. The first change on this PC: the original value as a .reg copy, never overwritten.
     if let (Some(dir), Some(orig)) = (local, job.expected.as_ref()) {
+        // A second writer must not count on a copy this one may still remove.
+        // The companion cannot write a profile off this PC or use an unavailable lock.
+        if crate::cli_guard::on_this_pc(dir) {
+            let _ = std::fs::create_dir_all(dir); // A fresh portable copy has no data folder yet.
+            match crate::store_lock::take(&dir.join("companion"), "apply", crate::store_lock::WINDOW_WAIT) {
+                Ok(lock) => *change_lock = Some(lock),
+                Err(crate::store_lock::NotTaken::Unavailable(_)) => {}
+                Err(_) => return Applied::NotDone { hive, why: "another PATH change is in progress. Try again in a moment.".into(), state: "refused" },
+            }
+        }
         let name = journal::original_name(hive, jkey.split('|').next().unwrap_or(""), jkey.split('|').nth(1).unwrap_or(""));
         match sys.write_file(&dir.join(&name), &crate::regfile::export(hive, orig), true) {
             Ok(made) => *new_copy = made.then(|| dir.join(&name)),
