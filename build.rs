@@ -16,9 +16,7 @@ fn main() {
 // Intern the two lists together. Keep the original order for callers that want a whole
 // table, and a second order for lookups, with ties in PowerShell's resolution order.
 fn powershell_tables() {
-    use std::fmt::Write;
-
-    let mut generated = String::new();
+    let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut text = String::new();
     let mut ends = vec![0u16];
     let mut ids = HashMap::new();
@@ -50,11 +48,14 @@ fn powershell_tables() {
         }
         let mut order: Vec<_> = (0..u16::try_from(rows.len()).unwrap()).collect();
         order.sort_by_key(|&i| &keys[i as usize]);
-        writeln!(generated, "static {table}: Commands = Commands {{ rows: &{rows:?}, order: &{order:?} }};").unwrap();
+        let data: Vec<_> = rows.into_iter().flatten().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(dir.join(format!("{table}.rows")), data).unwrap();
+        let indexes: Vec<_> = order.into_iter().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(dir.join(format!("{table}.order")), indexes).unwrap();
     }
-    writeln!(generated, "static PS_TEXT: &str = {text:?};\nstatic PS_OFFSETS: &[u16] = &{ends:?};").unwrap();
-    let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    std::fs::write(dir.join("commands.rs"), generated).unwrap();
+    std::fs::write(dir.join("commands.txt"), text).unwrap();
+    let offsets: Vec<_> = ends.into_iter().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(dir.join("offsets.bin"), offsets).unwrap();
 }
 
 /// Delay-loaded (the install check's network, signature and certificate DLLs).

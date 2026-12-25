@@ -111,31 +111,49 @@ pub fn parse_ps_table(text: &str) -> Vec<PsCommand> {
 // The two versions share the command names and targets. The program only allocates
 // strings for actual hits, even when it checks both shells.
 struct Commands {
-    rows: &'static [[u16; 3]],
-    order: &'static [u16],
+    rows: &'static [[u8; 6]],
+    order: &'static [[u8; 2]],
 }
 
-include!(concat!(env!("OUT_DIR"), "/commands.rs"));
+// Only plain text and little-endian indexes come from the build. Decode the few
+// indexes that a lookup needs without allocating or assuming aligned addresses.
+static PS_TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/commands.txt"));
+static PS_OFFSETS: &[[u8; 2]] = include_bytes!(concat!(env!("OUT_DIR"), "/offsets.bin")).as_chunks().0;
+static PS7: Commands = Commands {
+    rows: include_bytes!(concat!(env!("OUT_DIR"), "/PS7.rows")).as_chunks().0,
+    order: include_bytes!(concat!(env!("OUT_DIR"), "/PS7.order")).as_chunks().0,
+};
+static PS51: Commands = Commands {
+    rows: include_bytes!(concat!(env!("OUT_DIR"), "/PS51.rows")).as_chunks().0,
+    order: include_bytes!(concat!(env!("OUT_DIR"), "/PS51.order")).as_chunks().0,
+};
 
-fn field(id: u16) -> &'static str {
-    let i = usize::from(id);
-    &PS_TEXT[usize::from(PS_OFFSETS[i])..usize::from(PS_OFFSETS[i + 1])]
+fn index(pair: [u8; 2]) -> usize {
+    usize::from(u16::from_le_bytes(pair))
 }
 
-fn command([name, kind, target]: [u16; 3]) -> PsCommand {
-    PsCommand { name: field(name).into(), kind: field(kind).into(), target: field(target).into() }
+fn field(id: [u8; 2]) -> &'static str {
+    let i = index(id);
+    &PS_TEXT[index(PS_OFFSETS[i])..index(PS_OFFSETS[i + 1])]
+}
+
+fn command([a, b, c, d, e, f]: [u8; 6]) -> PsCommand {
+    PsCommand { name: field([a, b]).into(), kind: field([c, d]).into(), target: field([e, f]).into() }
 }
 
 impl Commands {
     fn matching(&self, name: &str, units: usize) -> impl Iterator<Item = PsCommand> {
-        let row_name = |i: u16| field(self.rows[usize::from(i)][0]);
+        let row_name = |i| {
+            let [a, b, ..] = self.rows[index(i)];
+            field([a, b])
+        };
         let begin = self.order.partition_point(|&i| {
             row_name(i).as_bytes().iter().map(u8::to_ascii_lowercase).cmp(name.as_bytes().iter().map(u8::to_ascii_lowercase)).is_lt()
         });
         self.order[begin..].iter().copied()
             .take_while(move |&i| row_name(i).eq_ignore_ascii_case(name))
             .filter(move |&i| row_name(i).encode_utf16().count() == units)
-            .map(|i| command(self.rows[usize::from(i)]))
+            .map(|i| command(self.rows[index(i)]))
     }
 }
 
