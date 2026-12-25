@@ -9,7 +9,52 @@ fn main() {
         .with_library_paths(HashMap::from([("vibeware".to_string(), ui.join("vibeware").join("lib.slint"))]))
         .with_debug_info(debug);
     slint_build::compile_with_config(ui.join("all.slint"), config).unwrap();
+    powershell_tables();
     windows_resources();
+}
+
+// Intern the two lists together. Keep the original order for callers that want a whole
+// table, and a second order for lookups, with ties in PowerShell's resolution order.
+fn powershell_tables() {
+    use std::fmt::Write;
+
+    let mut generated = String::new();
+    let mut text = String::new();
+    let mut ends = vec![0u16];
+    let mut ids = HashMap::new();
+    for (table, file) in [("PS7", "assets/ps7.txt"), ("PS51", "assets/ps51.txt")] {
+        let raw = std::fs::read_to_string(file).unwrap();
+        let mut rows = Vec::new();
+        let mut keys = Vec::new();
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let mut fields = line.split('\t').map(str::trim);
+            let name = fields.next().unwrap();
+            let kind = fields.next().unwrap();
+            let target = fields.next().unwrap_or("");
+            let priority = match kind {
+                "Alias" => 0,
+                "Function" => 1,
+                "Cmdlet" => 2,
+                _ => panic!("unrecognized command kind in {file}: {line}"),
+            };
+            assert!(!name.is_empty() && fields.next().is_none(), "{file}: {line}");
+            keys.push((name.to_ascii_lowercase(), priority));
+            rows.push([name, kind, target].map(|field| {
+                *ids.entry(field.to_owned()).or_insert_with(|| {
+                    let id = u16::try_from(ends.len() - 1).expect("too many PowerShell fields");
+                    text.push_str(field);
+                    ends.push(u16::try_from(text.len()).expect("PowerShell text grew past 64 KiB"));
+                    id
+                })
+            }));
+        }
+        let mut order: Vec<_> = (0..u16::try_from(rows.len()).unwrap()).collect();
+        order.sort_by_key(|&i| &keys[i as usize]);
+        writeln!(generated, "static {table}: Commands = Commands {{ rows: &{rows:?}, order: &{order:?} }};").unwrap();
+    }
+    writeln!(generated, "static PS_TEXT: &str = {text:?};\nstatic PS_OFFSETS: &[u16] = &{ends:?};").unwrap();
+    let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(dir.join("commands.rs"), generated).unwrap();
 }
 
 /// Delay-loaded (the install check's network, signature and certificate DLLs).

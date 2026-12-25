@@ -108,14 +108,45 @@ pub fn parse_ps_table(text: &str) -> Vec<PsCommand> {
         .collect()
 }
 
+// The two versions share the command names and targets. The program only allocates
+// strings for actual hits, even when it checks both shells.
+struct Commands {
+    rows: &'static [[u16; 3]],
+    order: &'static [u16],
+}
+
+include!(concat!(env!("OUT_DIR"), "/commands.rs"));
+
+fn field(id: u16) -> &'static str {
+    let i = usize::from(id);
+    &PS_TEXT[usize::from(PS_OFFSETS[i])..usize::from(PS_OFFSETS[i + 1])]
+}
+
+fn command([name, kind, target]: [u16; 3]) -> PsCommand {
+    PsCommand { name: field(name).into(), kind: field(kind).into(), target: field(target).into() }
+}
+
+impl Commands {
+    fn matching(&self, name: &str, units: usize) -> impl Iterator<Item = PsCommand> {
+        let row_name = |i: u16| field(self.rows[usize::from(i)][0]);
+        let begin = self.order.partition_point(|&i| {
+            row_name(i).as_bytes().iter().map(u8::to_ascii_lowercase).cmp(name.as_bytes().iter().map(u8::to_ascii_lowercase)).is_lt()
+        });
+        self.order[begin..].iter().copied()
+            .take_while(move |&i| row_name(i).eq_ignore_ascii_case(name))
+            .filter(move |&i| row_name(i).encode_utf16().count() == units)
+            .map(|i| command(self.rows[usize::from(i)]))
+    }
+}
+
 pub fn ps7() -> &'static [PsCommand] {
     static T: std::sync::OnceLock<Vec<PsCommand>> = std::sync::OnceLock::new();
-    T.get_or_init(|| parse_ps_table(include_str!("../assets/ps7.txt")))
+    T.get_or_init(|| PS7.rows.iter().copied().map(command).collect())
 }
 
 pub fn ps51() -> &'static [PsCommand] {
     static T: std::sync::OnceLock<Vec<PsCommand>> = std::sync::OnceLock::new();
-    T.get_or_init(|| parse_ps_table(include_str!("../assets/ps51.txt")))
+    T.get_or_init(|| PS51.rows.iter().copied().map(command).collect())
 }
 
 /// What one candidate path is.
@@ -562,12 +593,10 @@ pub fn resolve(shell: Shell, cmd: &crate::input::Command, ctx: &Context, lookup:
                 notes.push("Doskey macros are not read.".to_string());
             }
             Shell::Pwsh7 | Shell::Ps51 => {
-                let table = if shell == Shell::Pwsh7 { ps7() } else { ps51() };
+                let table = if shell == Shell::Pwsh7 { &PS7 } else { &PS51 };
                 let n = wide::lossy(name);
-                for kind in ["Alias", "Function", "Cmdlet"] {
-                    for c in table.iter().filter(|c| c.kind == kind && c.name.eq_ignore_ascii_case(&n) && w(&c.name).len() == name.len()) {
-                        s.rows.push(Row { found: Found::Ps(c.clone()), shadow: None, number: 0 });
-                    }
+                for c in table.matching(&n, name.len()) {
+                    s.rows.push(Row { found: Found::Ps(c), shadow: None, number: 0 });
                 }
                 s.path(shell, ctx, name, &mut notes);
                 notes.push("PowerShell does not look in the current folder (it needs .\\).".to_string());
