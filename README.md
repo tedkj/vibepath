@@ -16,7 +16,7 @@ written in Rust with a native Slint interface, with no browser engine inside.
 - **It never runs a file it finds,** not even with `--version`, and never asks a shell. Everything
   comes from the registry, the file system and the running programs' memory.
 - **Your PATH changes only when you apply an edit.** Every change is in the journal (the History
-  tab) and can be undone. Before the first change to a PATH, VibePath saves a `.reg` copy of it as
+  tab) and can be undone, as long as PATH has not changed again since. Before the first change to a PATH, VibePath saves a `.reg` copy of it as
   it was.
 - **Admin rights only for the PC-wide PATH:** one Windows prompt per change, in a short helper that
   does that one job and exits. Your own PATH needs none, and VibePath itself never runs elevated.
